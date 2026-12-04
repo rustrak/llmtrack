@@ -1,0 +1,94 @@
+# LLMTrack Helm values
+#
+# Target domain: llm.example.com
+# Database: existing CNPG cluster stoned-postgres-cnpg (postgresint namespace)
+# Ingress: existing nginx controller + cert-manager (letsencrypt-http01-prod)
+# Secrets: llmtrack-secrets (already applied)
+# Image: rustrak/llmtrack:latest (ARM64)
+#
+# NOTE: No official Helm chart exists — these values are for a custom chart
+# or for documentation. Raw manifests are in manifests.yaml.
+
+image:
+  repository: rustrak/llmtrack
+  tag: "postgres"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 4000
+  targetPort: 4000
+
+resources:
+  limits:
+    cpu: 500m
+    memory: 256Mi
+  requests:
+    cpu: 100m
+    memory: 128Mi
+
+# ---- Environment variables ----
+# Все secrets берутся из llmtrack-secrets
+
+env:
+  # Required: signs session + encrypts provider keys (64+ hex chars)
+  # openssl rand -hex 32
+  secretKey:
+    existingSecret: llmtrack-secrets
+    key: secret-key
+
+  # Required for first run only: creates superuser
+  # Format: email:password
+  createSuperuser: "admin@example.com:changeme123"
+
+  # Optional: master key for management API (/api)
+  # Acts as the first admin, for scripts and CI. Starts with sk-
+  masterKey:
+    existingSecret: llmtrack-secrets
+    key: master-key
+
+  # Behind TLS-terminating proxy (nginx ingress)
+  sslProxy: "true"
+
+  # Port
+  port: "4000"
+
+  # Dashboard: on (default) — compiled into binary
+  dashboard: "on"
+
+# ---- PostgreSQL (external CNPG) ----
+# using secrets
+database:
+  external:
+    enabled: true
+    host: "postgres-cnpg-rw.postgres.svc.cluster.local"
+    port: 5432
+    database: "llmtrack"
+    username: "llmtrack_user"
+    password:
+      existingSecret: llmtrack-secrets
+      passwordKey: postgres-password
+    # Full URI for DATABASE_URL (alternative to individual fields)
+    # Full URI (with + escaped as %2B for valid postgresql:// connection string)
+    uri:
+      existingSecret: llmtrack-secrets
+      uriKey: postgres_uri
+
+# ---- Ingress ----
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-http01-prod
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+  hosts:
+    - host: llm.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+          service: llmtrack
+          port: 4000
+  tls:
+    - secretName: llmtrack-tls
+      hosts:
+        - llm.example.com
