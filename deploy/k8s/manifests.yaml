@@ -50,7 +50,9 @@ spec:
       containers:
         - name: llmtrack
           image: rustrak/llmtrack:postgres
-          imagePullPolicy: IfNotPresent
+          # `postgres` is a moving tag (latest stable): Always picks up new
+          # releases on restart. Pin `vX.Y.Z-postgres` for fixed versions.
+          imagePullPolicy: Always
           ports:
             - name: http
               containerPort: 4000
@@ -95,13 +97,14 @@ spec:
               memory: 128Mi
           livenessProbe:
             httpGet:
-              path: /
+              path: /health
               port: 4000
             initialDelaySeconds: 10
             periodSeconds: 30
+          # Checks the database too: the pod leaves the Service while it is down
           readinessProbe:
             httpGet:
-              path: /
+              path: /health/ready
               port: 4000
             initialDelaySeconds: 5
             periodSeconds: 10
@@ -115,6 +118,12 @@ metadata:
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-http01-prod
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    # nginx defaults (60s, 1m) cut slow non-streaming completions with a 504
+    # and reject requests with images or PDFs with a 413. The gateway waits
+    # up to UPSTREAM_TIMEOUT_SECS (600) on a provider.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
+    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
 spec:
   ingressClassName: nginx
   tls:

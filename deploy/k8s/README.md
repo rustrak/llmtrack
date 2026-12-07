@@ -14,7 +14,6 @@ Production-ready manifests for deploying LLMTrack with external PostgreSQL (test
 
 - `manifests.yaml` — Namespace, Service, Deployment, Ingress
 - `secrets.yaml` — Secret template (replace placeholders before applying)
-- `values.yaml` — Helm values reference (no official chart, for documentation)
 - `llmtrack-db-setup.sql` — Optional: database initialization script (run manually for CNPG)
 
 ## Quick Start
@@ -25,7 +24,7 @@ If you're using CloudNativePG, you can't use init scripts. Connect to the primar
 
 ```bash
 # Find the primary pod
-kubectl get pods -n postgres -l cnpg.io/cluster=stoned-postgres-cnpg,role=primary
+kubectl get pods -n postgres -l cnpg.io/cluster=postgres-cnpg,role=primary
 
 # Connect to the pod
 kubectl exec -it <primary-pod-name> -n postgres -- psql -U postgres
@@ -38,21 +37,14 @@ For other PostgreSQL setups, you can run `llmtrack-db-setup.sql` directly.
 
 ### 1. Update secrets
 
-Edit `secrets.yaml` and replace all placeholder values with base64-encoded strings:
+Edit `secrets.yaml` and replace the placeholders with plain values (it uses `stringData`, no base64 needed):
 
 ```bash
-# Generate secret key
-echo -n "your-random-hex-32-chars" | base64
-
-# Generate master key
-echo -n "sk-your-base64-24-chars" | base64
-
-# Generate superuser credentials
-echo -n "admin@example.com:password" | base64
-
-# Generate PostgreSQL URI (escape + as %2B in password)
-echo -n "postgresql://user:pass@host:5432/llmtrack" | base64
+openssl rand -hex 32           # secret-key (llmtrack refuses to start under 64 characters)
+echo "sk-$(openssl rand -hex 24)"  # master-key (must start with sk-)
 ```
+
+`postgres_uri` is `postgresql://user:pass@host:5432/llmtrack`; escape special characters in the password (`+` as `%2B`).
 
 ### 2. Update domain
 
@@ -94,13 +86,17 @@ SQLite works for single-node Docker, but in Kubernetes:
 Check logs: `kubectl logs -f deployment/llmtrack -n llmtrack`
 
 Common issues:
-- Invalid `SECRET_KEY` (must be 64+ hex chars)
+- `SECRET_KEY must be at least 64 characters`: generate it with `openssl rand -hex 32`
+- `MASTER_KEY must start with sk-`: see step 1
 - PostgreSQL connection failed (check `DATABASE_URL` in secrets)
 - Domain mismatch in ingress
 
 ### 502 Bad Gateway
 - Check if LLMTrack is listening on port 4000
 - Verify ingress annotations match your cert-manager setup
+
+### 504 on slow requests / 413 on requests with images
+The ingress needs the `proxy-read-timeout`, `proxy-send-timeout` and `proxy-body-size` annotations in `manifests.yaml`; nginx's defaults (60s, 1m) are too small for LLM calls.
 
 ## Credits
 
