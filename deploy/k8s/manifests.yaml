@@ -1,0 +1,143 @@
+# LLMTrack — raw K8s manifests
+# Apply: kubectl apply -f manifests.yaml
+# Namespace: llmtrack
+#
+# Prerequisites:
+# - External PostgreSQL (tested with CloudNativePG)
+# - nginx ingress controller + cert-manager
+# - Secrets applied via secrets.yaml
+#
+# NOTE: Replace llm.example.com with your domain before applying
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: llmtrack
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: llmtrack
+  namespace: llmtrack
+spec:
+  type: ClusterIP
+  ports:
+    - port: 4000
+      targetPort: 4000
+      protocol: TCP
+      name: http
+  selector:
+    app: llmtrack
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llmtrack
+  namespace: llmtrack
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: llmtrack
+  template:
+    metadata:
+      labels:
+        app: llmtrack
+    spec:
+      containers:
+        - name: llmtrack
+          image: rustrak/llmtrack:postgres
+          # `postgres` is a moving tag (latest stable): Always picks up new
+          # releases on restart. Pin `vX.Y.Z-postgres` for fixed versions.
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 4000
+              protocol: TCP
+          env:
+            # Secret key — signs sessions + encrypts provider keys
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: llmtrack-secrets
+                  key: secret-key
+            # First superuser (only on empty DB) — format: email:password
+            - name: CREATE_SUPERUSER
+              valueFrom:
+                secretKeyRef:
+                  name: llmtrack-secrets
+                  key: create-superuser
+            # Master key for management API (/api) — optional
+            - name: MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: llmtrack-secrets
+                  key: master-key
+            # PostgreSQL connection
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: llmtrack-secrets
+                  key: postgres_uri
+            # Behind TLS-terminating proxy (nginx ingress)
+            - name: SSL_PROXY
+              value: "true"
+            # Port
+            - name: PORT
+              value: "4000"
+          resources:
+            limits:
+              cpu: 500m
+              memory: 256Mi
+            requests:
+              cpu: 100m
+              memory: 128Mi
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 4000
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          # Checks the database too: the pod leaves the Service while it is down
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 4000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: llmtrack
+  namespace: llmtrack
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-http01-prod
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    # nginx defaults (60s, 1m) cut slow non-streaming completions with a 504
+    # and reject requests with images or PDFs with a 413. The gateway waits
+    # up to UPSTREAM_TIMEOUT_SECS (600) on a provider.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
+    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - llm.example.com
+      secretName: llmtrack-tls
+  rules:
+    - host: llm.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: llmtrack
+                port:
+                  number: 4000
