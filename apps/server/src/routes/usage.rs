@@ -6,12 +6,14 @@ use crate::auth::CurrentUser;
 use crate::error::AppResult;
 use crate::models::list::ListQuery;
 use crate::services::bodies;
+use crate::services::performance::{self, PerformanceQuery};
 use crate::services::report::{self, ExportQuery};
 use crate::services::usage::{self, LogQuery, UsageQuery};
 
 pub fn configure(cfg: &mut web::ServiceConfig) {
     cfg.route("/api/usage", web::get().to(report))
         .route("/api/usage/export", web::get().to(export))
+        .route("/api/usage/performance", web::get().to(performance))
         .route("/api/logs", web::get().to(logs))
         .route("/api/logs/export", web::get().to(export_bodies))
         .route("/api/logs/{request_id}/body", web::get().to(body));
@@ -58,6 +60,16 @@ pub(crate) async fn report(
     query: web::Query<UsageQuery>,
 ) -> AppResult<HttpResponse> {
     let body = usage::report(&state.pool, &user, &query).await?;
+    Ok(HttpResponse::Ok().json(body))
+}
+
+/// Latency, first tokens, throughput and concurrency of at most a day.
+async fn performance(
+    state: web::Data<AppState>,
+    CurrentUser(user): CurrentUser,
+    query: web::Query<PerformanceQuery>,
+) -> AppResult<HttpResponse> {
+    let body = performance::report(&state.pool, &user, &query).await?;
     Ok(HttpResponse::Ok().json(body))
 }
 

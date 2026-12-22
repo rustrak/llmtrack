@@ -805,6 +805,7 @@ pub(crate) mod tests {
                 endpoint: "chat/completions".into(),
                 cost_nanos: 6_000_000,
                 latency_ms: 812,
+                ttft_ms: None,
                 stream: false,
                 error: None,
                 has_body: false,

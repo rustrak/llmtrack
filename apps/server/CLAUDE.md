@@ -119,9 +119,9 @@ may call; `cost` prices a reply's `usage` by the deployment in its
 
 Usage (`/api/usage`, the export, `get_usage`) and logs (`/api/logs`, its
 export, `list_requests`) take lists: each of `team_id`, `key_id`, `model`,
-`person_id` (usage), `label_id`, `end_user` and `tag` (logs) keeps only its
-values (all when absent) and has an `exclude_` twin that leaves values out:
-`team_id=4&exclude_key_id=17`, `key_id=3,8,12`. Query strings take `3` or
+`person_id` (usage), `label_id`, `end_user`, `tag` and `model_id` (logs; the
+deployment) keeps only its values (all when absent) and has an `exclude_`
+twin that leaves values out: `team_id=4&exclude_key_id=17`, `key_id=3,8,12`. Query strings take `3` or
 `3,8,12`; JSON also `[3, 8, 12]` (`models::list::List`). SQL reads a list as
 one JSON-array parameter through `db::each` (`json_each` /
 `jsonb_array_elements_text`), so the parameter count is fixed. Exclusions
@@ -130,6 +130,16 @@ request matches a tag list by any of its tags. Every listed team, kept or
 left out, must be the caller's (404 otherwise). The report names one team
 as the client and drops a breakdown only when exactly one value is kept;
 what is left out is listed on the cover.
+
+## Performance
+
+`GET /api/usage/performance?from=&to=` (`services/performance.rs`) reports
+latency, time to first token, throughput and concurrency from `request_logs`,
+never from the daily rollup: at most 24 h, in at most 300 buckets of one second
+or more. Percentiles are over successful requests. `created_at` is when a
+request ended, so it started `latency_ms` earlier; concurrency is how those
+intervals overlap. `ttft_ms` is the first event with generated content, not the
+first byte, and null when the request was not streamed.
 
 ## Reports
 
@@ -293,6 +303,9 @@ Write the test first.
 - A failed usage batch is logged and dropped.
 - Spend counters, rate-limit windows and deployment health are per process.
   Several replicas need a shared store (Redis).
+- A performance report reads its requests into memory: past 500k it answers
+  400 and asks for a narrower one. Requests appear once they end, and one that
+  ends over 15 min after the window is missed.
 - Usage still queued when a budget period resets lands in the new period.
 - Routing is simple shuffle only (no latency- or usage-based
   strategies); no Bedrock/Vertex (their signing is not OpenAI's), no batch or service-tier

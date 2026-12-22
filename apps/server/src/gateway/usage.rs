@@ -36,6 +36,8 @@ pub struct UsageEvent {
     pub reasoning_tokens: i64,
     pub cost_nanos: i64,
     pub latency_ms: i64,
+    /// Until the first generated token, for streams.
+    pub ttft_ms: Option<i64>,
     pub stream: bool,
     pub error: Option<String>,
     pub at: DateTime<Utc>,
@@ -117,9 +119,9 @@ async fn write_batch(pool: &DbPool, events: &mut [UsageEvent]) -> Result<(), sql
             "INSERT INTO request_logs (request_id, team_id, key_id, model_name, provider,
                  status_code, prompt_tokens, completion_tokens, cost_nanos, latency_ms,
                  stream, error, created_at, cached_tokens, cache_write_tokens,
-                 reasoning_tokens, endpoint, user_id, model_id, end_user, tags)
+                 reasoning_tokens, endpoint, user_id, model_id, end_user, tags, ttft_ms)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-                     $17, $18, $19, $20, $21)",
+                     $17, $18, $19, $20, $21, $22)",
         )
         .bind(&e.request_id)
         .bind(e.team_id)
@@ -142,6 +144,7 @@ async fn write_batch(pool: &DbPool, events: &mut [UsageEvent]) -> Result<(), sql
         .bind(e.model_id)
         .bind(&e.end_user)
         .bind((!e.tags.is_empty()).then(|| serde_json::to_string(&e.tags).unwrap_or_default()))
+        .bind(e.ttft_ms)
         .execute(&mut *tx)
         .await?;
 

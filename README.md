@@ -108,6 +108,10 @@ exports to CSV. Customers and tags come from the request itself: the OpenAI
 `user` field or `x-litellm-customer-id`, and `metadata.tags` or
 `x-litellm-tags`.
 
+Its **performance** tab shows latency, time to first token, tokens per second
+and concurrency for the last minutes or any period of up to a day, down to the
+second: drag over a chart to zoom in, then open those same requests in the log.
+
 ```python
 client.chat.completions.create(
     model="claude-sonnet-5",
