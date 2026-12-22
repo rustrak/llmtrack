@@ -24,7 +24,7 @@ import { translator } from '@/shared/i18n/intl';
 import { readableMessage } from '@/shared/lib/form-errors';
 import { MAX_PAGE_SIZE, parseListParams } from '@/shared/lib/list-params';
 import { ConfirmDialog } from '@/shared/ui/components/confirm-dialog';
-import { FilterPill, ListQueryBar } from '@/shared/ui/components/list-filters';
+import { FilterBar } from '@/shared/ui/components/filter-bar';
 import { Page } from '@/shared/ui/components/page';
 import { useCurrentUser } from '@/shared/ui/hooks/use-current-user';
 
@@ -148,63 +148,30 @@ function ModelsPage() {
     >
       {tab === 'models' || !routerSettings ? (
         <div className="flex min-h-0 flex-1 flex-col gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <ListQueryBar
-              className="min-w-0 flex-1 sm:max-w-md max-sm:basis-full"
-              placeholder={t('search')}
-              search={search}
-              onChange={(patch) => set(patch as ModelListParams)}
-              fields={[
-                {
-                  key: 'provider',
-                  label: t('filters.provider'),
-                  variant: 'options',
-                  multiple: false,
-                  options: providerOptions,
-                },
-                {
-                  key: 'status',
-                  label: t('filters.status'),
-                  variant: 'options',
-                  multiple: false,
-                  options: STATUSES.map((value) => ({
-                    value,
-                    label: t(`statusFilter.${value}`),
-                    tone: value === 'active' ? 'brand' : 'error',
-                  })),
-                },
-              ]}
-            />
-            <FilterPill
-              label={t('filters.provider')}
-              value={search.provider}
-              onChange={(provider) => set({ provider })}
-              options={providerOptions}
-            />
-            <FilterPill
-              label={t('filters.status')}
-              value={search.status}
-              onChange={(v) => set({ status: STATUSES.find((s) => s === v) })}
-              options={STATUSES.map((value) => ({
-                value,
-                label: t(`statusFilter.${value}`),
-              }))}
-            />
-            {filtered && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() =>
-                  set({ q: undefined, provider: undefined, status: undefined })
-                }
-              >
-                {tTable('clearFilters')}
-              </Button>
-            )}
-            <p className="ml-auto text-meta text-fg-subtle">
-              {t('pricesPerMillion')}
-            </p>
-          </div>
+          <FilterBar
+            placeholder={t('search')}
+            search={search}
+            onChange={(patch) => set(patch as ModelListParams)}
+            fields={[
+              {
+                key: 'provider',
+                label: t('filters.provider'),
+                multiple: false,
+                options: providerOptions,
+              },
+              {
+                key: 'status',
+                label: t('filters.status'),
+                multiple: false,
+                options: STATUSES.map((value) => ({
+                  value,
+                  label: t(`statusFilter.${value}`),
+                  tone: value === 'active' ? 'brand' : 'error',
+                })),
+              },
+            ]}
+            trailing={t('pricesPerMillion')}
+          />
           <ModelsTable
             models={models.data}
             total={models.total}

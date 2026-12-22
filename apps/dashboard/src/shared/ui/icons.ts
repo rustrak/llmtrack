@@ -1,6 +1,7 @@
 import {
   AiChat02Icon,
   ChartColumnIcon,
+  CircleDashedIcon,
   ContactBookIcon,
   CubeIcon,
   DollarCircleIcon,
@@ -31,3 +32,4 @@ export const UsersIcon = fromHugeicons('UsersIcon', UserSettings01Icon);
 export const PricingIcon = fromHugeicons('PricingIcon', DollarCircleIcon);
 export const McpIcon = fromHugeicons('McpIcon', McpServerIcon);
 export const GeneralIcon = fromHugeicons('GeneralIcon', SlidersHorizontalIcon);
+export const StatusIcon = fromHugeicons('StatusIcon', CircleDashedIcon);

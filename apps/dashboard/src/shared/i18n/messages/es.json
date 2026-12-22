@@ -579,10 +579,7 @@
       "days30": "Últimos 30 días",
       "days90": "Últimos 90 días",
       "month": "Este mes",
-      "lastMonth": "Mes pasado",
-      "custom": "Rango personalizado",
-      "from": "Desde",
-      "to": "Hasta"
+      "lastMonth": "Mes pasado"
     },
     "table": {
       "requests": "Peticiones",
@@ -643,7 +640,8 @@
       "reasoning": "Razonamiento",
       "latency": "Latencia media",
       "noModelSplit": "Clientes y tags no se desglosan por modelo: quita el filtro de modelo para verlos.",
-      "metric": "Medida"
+      "metric": "Medida",
+      "hint": "Haz clic en un día para ver su rendimiento; arrastra para acotar el rango."
     },
     "chartTitle": "{metric} por {group}",
     "splitBy": "Desglosar por",
@@ -749,6 +747,41 @@
       "excluded": "{filter}: todo salvo {values}"
     },
     "label": "Etiqueta",
+    "view": {
+      "label": "Vista",
+      "spend": "Gasto",
+      "performance": "Rendimiento"
+    },
+    "window": {
+      "m5": "5 min",
+      "m15": "15 min",
+      "h1": "1 hora",
+      "h6": "6 horas",
+      "h24": "24 horas"
+    },
+    "performance": {
+      "refresh": "Actualizar",
+      "latency": "Latencia",
+      "latencyP95": "Latencia p95",
+      "ttft": "Tiempo hasta el primer token",
+      "ttftShort": "Primer token",
+      "throughput": "Tokens por segundo",
+      "requestSpeed": "Velocidad por petición",
+      "concurrency": "Concurrencia",
+      "median": "Mediana",
+      "slowest": "p95",
+      "peak": "Pico",
+      "mean": "Media",
+      "p95": "p95 {value}",
+      "perSecond": "{value} por segundo",
+      "perRequest": "{value} por petición",
+      "average": "{value} de media",
+      "tokensPerSecond": "{value} tok/s",
+      "byDeployment": "Por despliegue",
+      "deployment": "Despliegue",
+      "hint": "Arrastra sobre un gráfico para ampliar. Las peticiones aparecen al terminar; el primer token solo se mide en streaming.",
+      "seeLogs": "Ver estas peticiones"
+    },
     "filterPlaceholder": "Filtrar por equipo, clave, modelo o etiqueta"
   },
   "logs": {
@@ -777,7 +810,9 @@
       "allKeys": "Todas las claves",
       "endUser": "Cliente",
       "tag": "Tag",
-      "label": "Etiqueta"
+      "label": "Etiqueta",
+      "deployment": "Despliegue",
+      "conversation": "Conversación"
     },
     "table": {
       "time": "Hora",
@@ -816,7 +851,8 @@
       "deployment": "despliegue #{id}",
       "endUser": "Cliente",
       "tags": "Tags",
-      "content": "Contenido"
+      "content": "Contenido",
+      "ttft": "Primer token"
     },
     "forEndUser": "para {user}",
     "search": "Buscar modelo, cliente o petición",
@@ -831,8 +867,7 @@
       "request": "Petición",
       "response": "Respuesta",
       "noResponse": "No se guardó ninguna respuesta."
-    },
-    "searchConversations": "Buscar en las conversaciones"
+    }
   },
   "users": {
     "meta": {
@@ -1077,11 +1112,6 @@
     "range": "{first}–{last} de {total}",
     "noResults": "Sin resultados",
     "noResultsHint": "Nada coincide con estos filtros. Prueba otros o quítalos.",
-    "filterIs": "es",
-    "filterIsNot": "no es",
-    "filterNot": "no",
-    "filterMore": "+{count}",
-    "excludeValues": "Excluir estos valores de {filter}",
     "rowsPerPage": "{size} filas",
     "rowsOption": "{size} filas",
     "selected": "{count, plural, one {# seleccionado} other {# seleccionados}}",
@@ -1115,7 +1145,20 @@
     "filterAndSearch": "Filtra con clave:valor o busca…",
     "addFilter": "Añadir un filtro…",
     "clearAll": "Quitar filtros y búsqueda",
-    "excludedField": "{field} no es"
+    "customRange": "Rango personalizado",
+    "from": "Desde",
+    "to": "Hasta",
+    "excludedField": "{field} no es",
+    "typeValue": "Escribe y pulsa Intro",
+    "noValues": "Nada que elegir todavía",
+    "moreFilters": "Filtro",
+    "filterIs": "es",
+    "filterIsNot": "no es",
+    "noFilterMatches": "Ningún filtro tiene «{text}»",
+    "applyRange": "Aplicar",
+    "periodIncomplete": "Faltan datos en una de las fechas",
+    "periodOrder": "«Hasta» tiene que ser posterior a «Desde»",
+    "periodLong": "Como máximo {hours} horas"
   },
   "people": {
     "meta": {

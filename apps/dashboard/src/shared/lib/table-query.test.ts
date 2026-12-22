@@ -51,4 +51,66 @@ describe('table query', () => {
       status: undefined,
     });
   });
+
+  it('the bar keeps a sentence whole, commas and digits included', () => {
+    for (const text of ['hola, mundo', '404']) {
+      const filters = barFilters(['text'], { text }, ['text']);
+      expect(filters).toEqual([{ id: 'text', value: text }]);
+      expect(barPatch(['text'], { filters, search: '' }, ['text']).text).toBe(
+        text,
+      );
+    }
+  });
+
+  it('hands the bar text as text, the only form it shows', () => {
+    const search = { tag: 'eu,prod', exclude_end_user: 404 };
+    const keys = ['tag', 'exclude_end_user'];
+    const filters = barFilters(keys, search, keys);
+    expect(filters).toEqual([
+      { id: 'tag', value: 'eu,prod' },
+      { id: 'exclude_end_user', value: '404' },
+    ]);
+    expect(barPatch(keys, { filters, search: '' })).toMatchObject(search);
+  });
+
+  it('the bar keeps or leaves out, whichever was asked last', () => {
+    const keys = ['team_id', 'exclude_team_id'];
+    const both = [
+      { id: 'team_id', value: ['3'] },
+      { id: 'exclude_team_id', value: ['4'] },
+    ];
+    const patch = (before: object) =>
+      barPatch(keys, { filters: both, search: '' }, [], before);
+    expect(patch({ team_id: 3 })).toMatchObject({
+      team_id: undefined,
+      exclude_team_id: 4,
+    });
+    expect(patch({ exclude_team_id: 4 })).toMatchObject({
+      team_id: 3,
+      exclude_team_id: undefined,
+    });
+  });
+
+  it('a sentence typed without quotes is still one sentence', () => {
+    const typed = (search: string, before: object) =>
+      barPatch(
+        ['text'],
+        { filters: [{ id: 'text', value: 'hola' }], search },
+        ['text'],
+        before,
+      );
+    expect(typed('mundo', {})).toMatchObject({
+      text: 'hola mundo',
+      q: undefined,
+    });
+    expect(typed('gpt mundo', { q: 'gpt' })).toMatchObject({
+      text: 'hola mundo',
+      q: 'gpt',
+    });
+    // Already there: what is typed now is a search.
+    expect(typed('gpt', { text: 'hola' })).toMatchObject({
+      text: 'hola',
+      q: 'gpt',
+    });
+  });
 });

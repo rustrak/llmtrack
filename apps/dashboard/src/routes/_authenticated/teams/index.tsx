@@ -15,7 +15,7 @@ import { unwrap } from '@/shared/api/http';
 import type { Team } from '@/shared/api/schemas';
 import { translator } from '@/shared/i18n/intl';
 import { MAX_PAGE_SIZE, parseListParams } from '@/shared/lib/list-params';
-import { FilterPill, ListQueryBar } from '@/shared/ui/components/list-filters';
+import { FilterBar } from '@/shared/ui/components/filter-bar';
 import { Page } from '@/shared/ui/components/page';
 import { SpendBar } from '@/shared/ui/components/spend-bar';
 import { useCurrentUser } from '@/shared/ui/hooks/use-current-user';
@@ -190,38 +190,19 @@ function TeamsPage() {
       }
     >
       <div className="flex min-h-0 flex-1 flex-col gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <ListQueryBar
-            className="min-w-0 flex-1 sm:max-w-md max-sm:basis-full"
-            placeholder={t('search')}
-            search={search}
-            onChange={(patch) => set(patch as TeamListParams)}
-            fields={[
-              {
-                key: 'models',
-                label: t('filters.models'),
-                variant: 'options',
-                multiple: false,
-                options: accessOptions,
-              },
-            ]}
-          />
-          <FilterPill
-            label={t('filters.models')}
-            value={search.models}
-            onChange={(v) => set({ models: ACCESS.find((a) => a === v) })}
-            options={accessOptions}
-          />
-          {filtered && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => set({ q: undefined, models: undefined })}
-            >
-              {tTable('clearFilters')}
-            </Button>
-          )}
-        </div>
+        <FilterBar
+          placeholder={t('search')}
+          search={search}
+          onChange={(patch) => set(patch as TeamListParams)}
+          fields={[
+            {
+              key: 'models',
+              label: t('filters.models'),
+              multiple: false,
+              options: accessOptions,
+            },
+          ]}
+        />
         <DataTable
           table={table}
           className="min-h-0 flex-1"
