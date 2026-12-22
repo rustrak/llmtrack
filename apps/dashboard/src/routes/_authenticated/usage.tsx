@@ -1,21 +1,36 @@
 import {
   Button,
   ExportIcon,
-  Input,
   Menu,
   PayloadIcon,
+  RefreshIcon,
   SegmentedControl,
   SegmentedItem,
+  Tab,
+  TabList,
+  Tabs,
 } from '@rustrak/ui';
-import { createFileRoute, useNavigate } from '@tanstack/react-router';
-import { useState } from 'react';
+import {
+  createFileRoute,
+  Link,
+  useNavigate,
+  useRouter,
+} from '@tanstack/react-router';
+import { type ReactNode, useState } from 'react';
 import { useFormatter, useTranslations } from 'use-intl';
 import { listKeys } from '@/features/key/api/queries';
 import { listLabels } from '@/features/label/api/queries';
 import { listModels } from '@/features/model/api/queries';
 import { listPeople, listTeams } from '@/features/team/api/queries';
-import { getUsage } from '@/features/usage/api/queries';
+import { getPerformance, getUsage } from '@/features/usage/api/queries';
 import { usageCsv } from '@/features/usage/model/csv';
+import {
+  dayPeriod,
+  PERFORMANCE_FILTERS,
+  type PeriodParams,
+  parsePeriod,
+  resolvePeriod,
+} from '@/features/usage/model/performance';
 import {
   RANGE_PRESETS,
   type RangePreset,
@@ -24,6 +39,7 @@ import {
 import {
   availableGroups,
   avgLatency,
+  bucketRange,
   bucketTotals,
   defaultGranularity,
   delta,
@@ -43,20 +59,25 @@ import {
   tokenParts,
   USAGE_FILTERS,
 } from '@/features/usage/model/series';
+import {
+  PerformanceView,
+  PeriodPicker,
+} from '@/features/usage/ui/components/performance-view';
 import { ReportPanel } from '@/features/usage/ui/components/report-panel';
 import {
   ChartCard,
   KpiTile,
+  Lines,
   OTHER_COLOR,
   SERIES_COLORS,
   StackedBars,
-  TrendLine,
   useBucketLabel,
 } from '@/features/usage/ui/components/usage-charts';
 import { UsageRanking } from '@/features/usage/ui/components/usage-ranking';
 import { useLatency } from '@/features/usage/ui/components/use-latency';
 import { unwrap } from '@/shared/api/http';
 import { translator } from '@/shared/i18n/intl';
+import type { FilterField } from '@/shared/lib/filter-menu';
 import {
   type FilterParams,
   filterParams,
@@ -65,30 +86,33 @@ import {
   readFilter,
 } from '@/shared/lib/filters';
 import { MAX_PAGE_SIZE } from '@/shared/lib/list-params';
-import {
-  type ListField,
-  ListFilterPill,
-  ListQueryBar,
-} from '@/shared/ui/components/list-filters';
+import { FilterBar } from '@/shared/ui/components/filter-bar';
 import { Page } from '@/shared/ui/components/page';
+import { PeriodMenu } from '@/shared/ui/components/period-menu';
 import { useMoney } from '@/shared/ui/hooks/use-money';
 import {
   KeysIcon,
   LabelsIcon,
   ModelsIcon,
   PeopleIcon,
+  RequestLogsIcon,
   TeamsIcon,
   UsageIcon,
 } from '@/shared/ui/icons';
 
-type FilterName = keyof typeof USAGE_FILTERS;
+type FilterName = keyof typeof USAGE_FILTERS | keyof typeof PERFORMANCE_FILTERS;
+
+const PERFORMANCE = 'performance';
 
 /**
  * Each filter is a list, kept (`team=3,8`) or left out (`exclude_key=17`).
  * `person` is someone of the one kept team, and only kept with it; `label`
- * keeps the keys carrying a label now.
+ * keeps the keys carrying a label now. The performance view filters by
+ * `deployment` too, and not by person, which requests do not carry.
  */
-interface UsageSearch extends FilterParams<FilterName> {
+interface UsageSearch extends FilterParams<FilterName>, PeriodParams {
+  /** Spend by day unless it says otherwise. */
+  view?: typeof PERFORMANCE;
   range?: RangePreset;
   /** A custom range, both `yyyy-mm-dd`; wins over `range`. */
   from?: string;
@@ -105,8 +129,6 @@ const pinned = (search: UsageSearch) => ({
   person: onlyValue(search.person),
 });
 
-const CUSTOM = 'custom';
-
 export const Route = createFileRoute('/_authenticated/usage')({
   validateSearch: (search: Record<string, unknown>): UsageSearch => {
     const text = (value: unknown) =>
@@ -117,11 +139,14 @@ export const Route = createFileRoute('/_authenticated/usage')({
     const to = text(search.to);
     const team = list('team');
     return {
+      view: search.view === PERFORMANCE ? PERFORMANCE : undefined,
+      ...parsePeriod(search),
       range: RANGE_PRESETS.find((p) => p === search.range),
       ...(from && to ? { from, to } : {}),
       ...team,
       ...list('key'),
       ...list('model'),
+      ...list('deployment'),
       ...(onlyValue(team.team) ? list('person') : {}),
       ...list('label'),
       group: GROUPS.find((g) => g === search.group),
@@ -129,6 +154,13 @@ export const Route = createFileRoute('/_authenticated/usage')({
     };
   },
   loaderDeps: ({ search }) => ({
+    view: search.view,
+    period: {
+      window: search.window,
+      since: search.since,
+      until: search.until,
+    },
+    performanceFilters: filterQuery(search, PERFORMANCE_FILTERS),
     range: search.range,
     from: search.from,
     to: search.to,
@@ -137,27 +169,39 @@ export const Route = createFileRoute('/_authenticated/usage')({
     group: effectiveGroup(search.group, pinned(search)),
   }),
   loader: async ({ deps }) => {
-    const [usage, teams, keys, models, labels, people] = await Promise.all([
-      getUsage({
-        ...resolveRange(deps),
-        ...deps.filters,
-        group_by: deps.group,
-      }),
-      listTeams({ per_page: MAX_PAGE_SIZE }),
-      // ponytail: the first 200 keys and models as filter options.
-      listKeys({ per_page: MAX_PAGE_SIZE }),
-      listModels({ per_page: MAX_PAGE_SIZE }),
-      listLabels({ per_page: MAX_PAGE_SIZE }),
-      // People only mean something inside one team.
-      deps.team
-        ? listPeople({ team_id: Number(deps.team), per_page: MAX_PAGE_SIZE })
-        : null,
-    ]);
+    const period = resolvePeriod(deps.period);
+    const performing = deps.view === PERFORMANCE;
+    const [usage, performance, teams, keys, models, labels, people] =
+      await Promise.all([
+        performing
+          ? null
+          : getUsage({
+              ...resolveRange(deps),
+              ...deps.filters,
+              group_by: deps.group,
+            }),
+        performing
+          ? getPerformance({ ...period, ...deps.performanceFilters })
+          : null,
+        listTeams({ per_page: MAX_PAGE_SIZE }),
+        // ponytail: the first 200 keys and models as filter options.
+        listKeys({ per_page: MAX_PAGE_SIZE }),
+        listModels({ per_page: MAX_PAGE_SIZE }),
+        listLabels({ per_page: MAX_PAGE_SIZE }),
+        // People only mean something inside one team.
+        deps.team
+          ? listPeople({ team_id: Number(deps.team), per_page: MAX_PAGE_SIZE })
+          : null,
+      ]);
     return {
-      usage: unwrap(usage),
+      usage: usage && unwrap(usage),
+      // Not unwrapped: a refusal leaves the filters up, to narrow it.
+      performance,
+      period,
       teams: unwrap(teams).data,
       keys: unwrap(keys).data,
       models: [...new Set(unwrap(models).data.map((m) => m.name))],
+      deployments: unwrap(models).data,
       labels: unwrap(labels).data,
       people: people ? unwrap(people).data : [],
     };
@@ -166,12 +210,115 @@ export const Route = createFileRoute('/_authenticated/usage')({
   component: UsagePage,
 });
 
-type Usage = ReturnType<typeof Route.useLoaderData>['usage'];
+type Usage = NonNullable<ReturnType<typeof Route.useLoaderData>['usage']>;
 type Set = (patch: Partial<UsageSearch>) => void;
 
 function UsagePage() {
+  const { usage, performance } = Route.useLoaderData();
+  if (performance) return <PerformancePage performance={performance} />;
+  return usage && <SpendPage usage={usage} />;
+}
+
+/** Spend by day, and how the requests are going: two reads of one scope. */
+function ViewTabs() {
   const t = useTranslations('usage');
-  const { usage, teams, keys, people, labels } = Route.useLoaderData();
+  const { view } = Route.useSearch();
+  const navigate = useNavigate({ from: Route.fullPath });
+  return (
+    <Tabs
+      value={view ?? 'spend'}
+      onValueChange={(value) =>
+        navigate({
+          search: (prev) => ({
+            ...prev,
+            view: value === PERFORMANCE ? PERFORMANCE : undefined,
+          }),
+        })
+      }
+    >
+      <TabList aria-label={t('view.label')}>
+        <Tab value="spend">{t('view.spend')}</Tab>
+        <Tab value={PERFORMANCE}>{t('view.performance')}</Tab>
+      </TabList>
+    </Tabs>
+  );
+}
+
+function PerformancePage({
+  performance,
+}: {
+  performance: NonNullable<
+    ReturnType<typeof Route.useLoaderData>['performance']
+  >;
+}) {
+  const t = useTranslations('usage');
+  const { period } = Route.useLoaderData();
+  const search = Route.useSearch();
+  const router = useRouter();
+  const navigate = useNavigate({ from: Route.fullPath });
+  const set: Set = (patch) =>
+    navigate({ search: (prev) => ({ ...prev, ...patch }) });
+  return (
+    <Page
+      title={t('title')}
+      description={t('subtitle')}
+      tabs={<ViewTabs />}
+      actions={
+        <>
+          {/* A window ends now; an exact period has nothing new to show. */}
+          {!(search.since && search.until) && (
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={RefreshIcon}
+              onClick={() => router.invalidate()}
+            >
+              {t('performance.refresh')}
+            </Button>
+          )}
+          <Link
+            to="/logs"
+            search={{
+              window: '24h',
+              ...period,
+              ...filterQuery(search, PERFORMANCE_FILTERS),
+            }}
+            className="flex h-control-sm items-center gap-1.5 rounded-md px-2 text-control text-fg-subtle transition-[background-color,color] duration-fast hover:bg-surface-hover hover:text-fg"
+          >
+            <RequestLogsIcon size="md" />
+            {t('performance.seeLogs')}
+          </Link>
+        </>
+      }
+    >
+      <Filters
+        names={Object.keys(PERFORMANCE_FILTERS) as FilterName[]}
+        set={set}
+        period={
+          <PeriodPicker
+            period={search}
+            shown={{ since: period.from, until: period.to }}
+            onChange={({ window, since, until }) =>
+              set({ window, since, until })
+            }
+          />
+        }
+      >
+        <PerformanceView
+          result={performance}
+          onZoom={set}
+          onPick={({ model_id }) =>
+            model_id !== null && set({ deployment: model_id })
+          }
+        />
+      </Filters>
+    </Page>
+  );
+}
+
+function SpendPage({ usage }: { usage: Usage }) {
+  const t = useTranslations('usage');
+  const { teams, keys, people, labels } = Route.useLoaderData();
   const search = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   // Undefined once the filters leave nothing to split by.
@@ -195,6 +342,13 @@ function UsagePage() {
       return g.key ? t('deletedPerson', { id: g.key }) : t('noPerson');
     return g.key;
   };
+  // A day opens on its hours; anything wider narrows the range to it.
+  const select = (from: string, to: string) =>
+    set(
+      from === to && granularity === 'day'
+        ? { view: PERFORMANCE, window: undefined, ...dayPeriod(from) }
+        : bucketRange(from, to, granularity, usage),
+    );
   const pick = (g: Group) => {
     const next = group && narrowTo(group, g.key);
     if (!next) return;
@@ -260,6 +414,7 @@ function UsagePage() {
     <Page
       title={t('title')}
       description={t('subtitle')}
+      tabs={<ViewTabs />}
       actions={
         <Menu
           align="end"
@@ -294,8 +449,7 @@ function UsagePage() {
         scopeLabel={scopeLabels.join(' · ')}
         scope={scope}
       />
-      <div className="flex flex-col gap-5">
-        <UsageToolbar bucketLabel={bucketLabel} set={set} />
+      <SpendFilters usage={usage} bucketLabel={bucketLabel} set={set}>
         <KpiRow usage={usage} />
         <MainChart
           usage={usage}
@@ -305,8 +459,11 @@ function UsagePage() {
           bucketLabel={bucketLabel}
           set={set}
           nameOf={nameOf}
+          onSelect={select}
         />
+        <p className="-mt-2 text-fg-subtle text-meta">{t('chart.hint')}</p>
         <DetailCharts
+          onSelect={select}
           usage={usage}
           granularity={granularity}
           bucketLabel={bucketLabel}
@@ -326,7 +483,7 @@ function UsagePage() {
             />
           </section>
         )}
-      </div>
+      </SpendFilters>
     </Page>
   );
 }
@@ -343,38 +500,79 @@ function useGroupNames(): Record<GroupBy, string> {
   };
 }
 
-/** Range, interval and filters, in one row above everything they change. */
-function UsageToolbar({
+/** The range and the filters, around everything they change. */
+function SpendFilters({
+  usage,
   bucketLabel,
   set,
+  children,
 }: {
+  children: ReactNode;
+  usage: Usage;
   bucketLabel: (bucket: string) => string;
   set: Set;
 }) {
   const t = useTranslations('usage');
-  const tTable = useTranslations('table');
-  const { usage, teams, keys, models, labels } = Route.useLoaderData();
   const search = Route.useSearch();
-  const { people } = Route.useLoaderData();
-  const names = Object.keys(USAGE_FILTERS) as FilterName[];
-  const filtered = names.some(
-    (name) =>
-      search[name] !== undefined || search[`exclude_${name}`] !== undefined,
+  const rangeLabels: Record<RangePreset, string> = {
+    '7d': t('range.days7'),
+    '30d': t('range.days30'),
+    '90d': t('range.days90'),
+    month: t('range.month'),
+    'last-month': t('range.lastMonth'),
+  };
+  return (
+    <Filters
+      names={Object.keys(USAGE_FILTERS) as FilterName[]}
+      set={set}
+      trailing={t('kpi.comparedWith', {
+        from: bucketLabel(previousFrom(usage.from, usage.to)),
+        to: bucketLabel(previousTo(usage.from)),
+      })}
+      period={
+        <PeriodMenu
+          label={t('dateRange')}
+          value={
+            search.from === undefined ? (search.range ?? '30d') : undefined
+          }
+          options={RANGE_PRESETS.map((value) => ({
+            value,
+            label: rangeLabels[value],
+          }))}
+          onSelect={(range) => set({ range, from: undefined, to: undefined })}
+          custom={{
+            type: 'days',
+            label: `${bucketLabel(usage.from)} – ${bucketLabel(usage.to)}`,
+            from: usage.from,
+            to: usage.to,
+            onApply: (from, to) => set({ from, to }),
+          }}
+        />
+      }
+    >
+      {children}
+    </Filters>
   );
-  const pill = (
-    name: FilterName,
-    label: string,
-    options: { value: string; label: string }[],
-    // What a change also resets.
-    also: Partial<UsageSearch> = {},
-  ) => (
-    <ListFilterPill
-      label={label}
-      filter={readFilter(search, name)}
-      onChange={(next) => set({ ...filterParams(name, next), ...also })}
-      options={options}
-    />
-  );
+}
+
+/** The filters `names` that a view takes, around its content. */
+function Filters({
+  names,
+  set,
+  period,
+  children,
+  trailing,
+}: {
+  names: FilterName[];
+  set: Set;
+  period: ReactNode;
+  children: ReactNode;
+  trailing?: ReactNode;
+}) {
+  const t = useTranslations('usage');
+  const { teams, keys, models, deployments, labels, people } =
+    Route.useLoaderData();
+  const search = Route.useSearch();
   const options = (rows: readonly { id: number; name: string }[]) =>
     rows.map((x) => ({ value: String(x.id), label: x.name }));
   // Another team's people do not carry over.
@@ -387,124 +585,57 @@ function UsageToolbar({
       teamFilter.values.length === 0 ||
       teamFilter.values.includes(String(k.team_id)),
   );
+  const deploymentOptions = deployments.map((m) => ({
+    value: String(m.id),
+    label: `${m.name} · ${m.upstream_model} #${m.id}`,
+  }));
   const modelOptions = models.map((name) => ({ value: name, label: name }));
   const field = (
     key: FilterName,
     label: string,
-    icon: ListField['icon'],
+    icon: FilterField['icon'],
     options: { value: string; label: string }[],
-  ): ListField => ({
+  ): FilterField => ({
     key,
     label,
     icon,
-    variant: 'options',
     options,
     exclude: true,
   });
   const fields = [
     field('team', t('team'), TeamsIcon, options(teams)),
+    field('key', t('key'), KeysIcon, options(teamKeys)),
+    field('model', t('model'), ModelsIcon, modelOptions),
     ...(onlyValue(search.team)
       ? [field('person', t('person'), PeopleIcon, options(people))]
       : []),
-    field('key', t('key'), KeysIcon, options(teamKeys)),
-    field('model', t('model'), ModelsIcon, modelOptions),
     field('label', t('label'), LabelsIcon, options(labels)),
-  ];
-  const custom = search.from !== undefined;
-  const rangeLabels: Record<RangePreset, string> = {
-    '7d': t('range.days7'),
-    '30d': t('range.days30'),
-    '90d': t('range.days90'),
-    month: t('range.month'),
-    'last-month': t('range.lastMonth'),
-  };
+    field(
+      'deployment',
+      t('performance.deployment'),
+      ModelsIcon,
+      deploymentOptions,
+    ),
+  ].filter((f) => names.includes(f.key as FilterName));
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <SegmentedControl
-        aria-label={t('dateRange')}
-        value={custom ? CUSTOM : (search.range ?? '30d')}
-        onValueChange={(value) =>
-          value === CUSTOM
-            ? set({ from: usage.from, to: usage.to })
-            : set({
-                range: value as RangePreset,
-                from: undefined,
-                to: undefined,
-              })
-        }
-      >
-        {RANGE_PRESETS.map((value) => (
-          <SegmentedItem key={value} value={value}>
-            {rangeLabels[value]}
-          </SegmentedItem>
-        ))}
-        <SegmentedItem value={CUSTOM}>{t('range.custom')}</SegmentedItem>
-      </SegmentedControl>
-      {custom && (
-        <>
-          <Input
-            type="date"
-            aria-label={t('range.from')}
-            size="sm"
-            boxClassName="w-40"
-            value={usage.from}
-            max={usage.to}
-            onChange={(e) => e.target.value && set({ from: e.target.value })}
-          />
-          <Input
-            type="date"
-            aria-label={t('range.to')}
-            size="sm"
-            boxClassName="w-40"
-            value={usage.to}
-            min={usage.from}
-            onChange={(e) => e.target.value && set({ to: e.target.value })}
-          />
-        </>
-      )}
-      <span className="mx-1 hidden h-5 border-border-divider border-l sm:block" />
-      <ListQueryBar
-        className="order-first min-w-0 basis-full"
+    <div className="flex flex-col gap-5">
+      <FilterBar
+        searches={false}
         placeholder={t('filterPlaceholder')}
         search={search}
         fields={fields}
+        trailing={trailing}
         onChange={(patch) => {
-          const teamChanged =
-            patch.team !== search.team ||
-            patch.exclude_team !== search.exclude_team;
-          // `q` and `page` mean nothing here; validateSearch drops them.
+          // The bar hands back every filter, a filter only its own.
+          const teamChanged = (['team', 'exclude_team'] as const).some(
+            (name) => name in patch && patch[name] !== search[name],
+          );
           set({ ...patch, ...(teamChanged ? resetPerson : {}) });
         }}
-      />
-      {pill('team', t('team'), options(teams), resetPerson)}
-      {onlyValue(search.team) && pill('person', t('person'), options(people))}
-      {pill('key', t('key'), options(teamKeys))}
-      {pill('model', t('model'), modelOptions)}
-      {pill('label', t('label'), options(labels))}
-      {filtered && (
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() =>
-            set(
-              Object.assign(
-                {},
-                ...names.map((name) =>
-                  filterParams(name, { values: [], exclude: false }),
-                ),
-              ),
-            )
-          }
-        >
-          {tTable('clearFilters')}
-        </Button>
-      )}
-      <span className="ml-auto text-fg-subtle text-meta">
-        {t('kpi.comparedWith', {
-          from: bucketLabel(previousFrom(usage.from, usage.to)),
-          to: bucketLabel(previousTo(usage.from)),
-        })}
-      </span>
+      >
+        {period}
+      </FilterBar>
+      {children}
     </div>
   );
 }
@@ -561,6 +692,7 @@ function MainChart({
   bucketLabel,
   set,
   nameOf,
+  onSelect,
 }: {
   usage: Usage;
   group: GroupBy | undefined;
@@ -569,6 +701,7 @@ function MainChart({
   bucketLabel: (bucket: string) => string;
   set: Set;
   nameOf: (g: Pick<Group, 'key' | 'label'>) => string;
+  onSelect: (from: string, to: string) => void;
 }) {
   const t = useTranslations('usage');
   const money = useMoney();
@@ -652,6 +785,7 @@ function MainChart({
           series={series}
           format={format}
           bucketLabel={bucketLabel}
+          onSelect={onSelect}
         />
       )}
     </ChartCard>
@@ -663,7 +797,9 @@ function DetailCharts({
   usage,
   granularity,
   bucketLabel,
+  onSelect,
 }: {
+  onSelect: (from: string, to: string) => void;
   usage: Usage;
   granularity: Granularity;
   bucketLabel: (bucket: string) => string;
@@ -692,6 +828,7 @@ function DetailCharts({
           ]}
           format={(v) => money.compact(v)}
           bucketLabel={bucketLabel}
+          onSelect={onSelect}
         />
       </ChartCard>
       <ChartCard title={t('chart.tokens')}>
@@ -710,17 +847,25 @@ function DetailCharts({
           )}
           format={(v) => money.compact(v)}
           bucketLabel={bucketLabel}
+          onSelect={onSelect}
         />
       </ChartCard>
       <ChartCard title={t('chart.latency')}>
-        <TrendLine
+        <Lines
           rows={buckets.map((b) => ({
             bucket: b.bucket,
             value: avgLatency(b.totals),
           }))}
+          series={[
+            {
+              key: 'value',
+              label: t('avgLatency'),
+              color: SERIES_COLORS[0],
+            },
+          ]}
           format={latency}
           bucketLabel={bucketLabel}
-          name={t('avgLatency')}
+          onSelect={onSelect}
         />
       </ChartCard>
     </div>

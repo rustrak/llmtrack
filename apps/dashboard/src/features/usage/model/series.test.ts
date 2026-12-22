@@ -4,11 +4,13 @@ import {
   availableGroups,
   avgLatency,
   bucketOf,
+  bucketRange,
   bucketTotals,
   defaultGranularity,
   delta,
   effectiveGroup,
   emptyTotals,
+  isolated,
   narrowTo,
   OTHER,
   stack,
@@ -160,5 +162,50 @@ describe('narrowTo', () => {
   it('has nothing for personal keys or keys of no one', () => {
     expect(narrowTo('team', 'user:5')).toBeNull();
     expect(narrowTo('person', '')).toBeNull();
+  });
+});
+
+describe('isolated', () => {
+  it('finds the points a line cannot draw: no neighbour has a value', () => {
+    const values = [5, null, 3, null, 1, 2];
+    expect(values.map((_, i) => isolated(values, i))).toEqual([
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+    ]);
+    expect(isolated([7], 0)).toBe(true);
+    expect(isolated([0, null], 0)).toBe(true);
+  });
+});
+
+describe('bucketRange', () => {
+  const report = { from: '2026-09-10', to: '2026-10-07' };
+
+  it('covers the buckets dragged over, in either direction', () => {
+    const range = { from: '2026-09-12', to: '2026-09-15' };
+    expect(bucketRange('2026-09-12', '2026-09-15', 'day', report)).toEqual(
+      range,
+    );
+    expect(bucketRange('2026-09-15', '2026-09-12', 'day', report)).toEqual(
+      range,
+    );
+  });
+
+  it('takes whole weeks and months, inside the report', () => {
+    expect(bucketRange('2026-09-14', '2026-09-21', 'week', report)).toEqual({
+      from: '2026-09-14',
+      to: '2026-09-27',
+    });
+    expect(bucketRange('2026-09-01', '2026-09-01', 'month', report)).toEqual({
+      from: '2026-09-10',
+      to: '2026-09-30',
+    });
+    expect(bucketRange('2026-10-01', '2026-10-01', 'month', report)).toEqual({
+      from: '2026-10-01',
+      to: '2026-10-07',
+    });
   });
 });

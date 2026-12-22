@@ -20,3 +20,25 @@ export function since(window: LogWindow, now = new Date()) {
     ? undefined
     : new Date(now.getTime() - SPANS[window]).toISOString();
 }
+
+/** For `validateSearch`: `from` and `to` when they are timestamps in order. */
+export function exactPeriod(search: { from?: unknown; to?: unknown }): {
+  from?: string;
+  to?: string;
+} {
+  const { from, to } = search;
+  return typeof from === 'string' &&
+    typeof to === 'string' &&
+    Date.parse(from) < Date.parse(to)
+    ? { from, to }
+    : {};
+}
+
+/** The timestamps asked for: an exact period when there is one, else the window. */
+export function logPeriod(
+  search: { window: LogWindow; from?: string; to?: string },
+  now = new Date(),
+): { from?: string; to?: string } {
+  const exact = exactPeriod(search);
+  return exact.from ? exact : { from: since(search.window, now) };
+}

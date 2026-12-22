@@ -1,6 +1,7 @@
 import { errorFrom, type Result, request } from '@/shared/api/http';
-import { usageSchema } from '@/shared/api/schemas';
+import { performanceSchema, usageSchema } from '@/shared/api/schemas';
 import { toQuery } from '@/shared/lib/list-params';
+import type { PerformanceFilterParams } from '../model/performance';
 import type { GroupBy, UsageFilterParams } from '../model/series';
 
 export interface UsageFilter extends UsageFilterParams {
@@ -11,6 +12,16 @@ export interface UsageFilter extends UsageFilterParams {
 
 export const getUsage = (filter: UsageFilter) =>
   request('GET', `/api/usage${toQuery({ ...filter })}`, usageSchema);
+
+/** `from` and `to` are timestamps, at most a day apart. */
+export const getPerformance = (
+  filter: PerformanceFilterParams & { from: string; to: string },
+) =>
+  request(
+    'GET',
+    `/api/usage/performance${toQuery({ ...filter })}`,
+    performanceSchema,
+  );
 
 /**
  * A rendered report, fetched as a file so that a refusal comes back as an

@@ -131,6 +131,11 @@ export function LogDetail({
               <Field label={t('table.latency')}>
                 {t('ms', { value: row.latency_ms })}
               </Field>
+              {row.ttft_ms !== null && (
+                <Field label={t('detail.ttft')}>
+                  {t('ms', { value: row.ttft_ms })}
+                </Field>
+              )}
             </div>
             {row.error && (
               <Field label={t('detail.error')}>

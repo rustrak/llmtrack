@@ -49,6 +49,38 @@ export function bucketOf(day: string, granularity: Granularity): string {
   return new Date(date.getTime() - back * DAY_MS).toISOString().slice(0, 10);
 }
 
+/**
+ * The days from one bucket to another, in either direction and both whole,
+ * without leaving the report: what dragging over a chart selects.
+ */
+export function bucketRange(
+  a: string,
+  b: string,
+  granularity: Granularity,
+  report: { from: string; to: string },
+): { from: string; to: string } {
+  const [first, last] = [a, b].sort();
+  const end = new Date(`${last}T00:00:00Z`);
+  if (granularity === 'week') end.setUTCDate(end.getUTCDate() + 6);
+  if (granularity === 'month') end.setUTCMonth(end.getUTCMonth() + 1, 0);
+  const to = end.toISOString().slice(0, 10);
+  return {
+    from: first < report.from ? report.from : first,
+    to: to > report.to ? report.to : to,
+  };
+}
+
+/**
+ * Whether the value at `i` has no neighbour with one: a line has nothing to
+ * join it to and draws nothing, so it needs a dot.
+ */
+export function isolated(
+  values: readonly (number | null | undefined)[],
+  i: number,
+): boolean {
+  return values[i] != null && values[i - 1] == null && values[i + 1] == null;
+}
+
 /** Every bucket of the range in order, empty ones included. */
 export function bucketsOf(
   daily: readonly { day: string }[],

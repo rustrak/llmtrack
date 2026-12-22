@@ -8,6 +8,8 @@ export const LOG_FILTERS = [
   'team_id',
   'key_id',
   'model',
+  /** Deployments: the providers behind a model name. */
+  'model_id',
   'label_id',
   'end_user',
   'tag',
@@ -18,6 +20,8 @@ export interface LogFilter
     FilterParams<(typeof LOG_FILTERS)[number]> {
   /** ISO timestamp: only requests since then. */
   from?: string;
+  /** ISO timestamp: only requests until then. */
+  to?: string;
   status?: 'success' | 'error';
   /** Every word in the stored request or response bodies. */
   text?: string;
