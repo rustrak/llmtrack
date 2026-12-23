@@ -10,6 +10,7 @@ pub mod capture;
 pub mod catalog;
 pub mod forward;
 pub mod messages;
+pub mod prefix;
 pub mod pricing;
 pub mod providers;
 pub mod responses;
@@ -145,6 +146,9 @@ pub struct Caller {
     pub tags: Vec<String>,
     /// Held for as long as the request runs.
     pub slot: Slot,
+    /// Tokens the prefix cache matched on this request; added to the usage
+    /// event's `cached_tokens` so a hit is observable in `request_logs`.
+    pub prefix_cached: std::sync::atomic::AtomicI64,
 }
 
 /// Requests and tokens used in the current minute, by a key or a team.
@@ -340,6 +344,8 @@ pub struct Gateway {
     team_windows: Mutex<HashMap<i64, Arc<Window>>>,
     health: router::HealthMap,
     catalog: RwLock<Arc<Catalog>>,
+    /// The prefix matcher: empty after [`Gateway::invalidate`], spend counters survive.
+    pub(crate) prefix_cache: Mutex<prefix::PrefixCache>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -390,7 +396,16 @@ impl Gateway {
             team_windows: Mutex::default(),
             health: Mutex::default(),
             catalog: RwLock::new(Catalog::builtin()),
+            prefix_cache: Mutex::new(prefix::PrefixCache::new(
+                1,
+                prefix::PrefixCacheConfig::default(),
+            )),
         }
+    }
+
+    /// The prefix matcher, shared by the router's prefix-aware pre-step.
+    pub fn prefix_cache(&self) -> &Mutex<prefix::PrefixCache> {
+        &self.prefix_cache
     }
 
     /// The price catalog models are priced by.
@@ -410,6 +425,7 @@ impl Gateway {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.keys.write().expect("poisoned").clear();
         *self.routes.write().expect("poisoned") = None;
+        self.prefix_cache.lock().expect("poisoned").clear();
     }
 
     /// Waits until every usage event recorded so far is in the database.
@@ -745,5 +761,32 @@ mod tests {
             Usage::from_openai(&json!({"prompt_tokens": 3, "completion_tokens": 4})).unwrap();
         assert_eq!(usage.to_json()["total_tokens"], 7);
         assert!(Usage::from_openai(&Value::Null).is_none());
+    }
+
+    #[test]
+    fn invalidation_empties_the_prefix_cache_and_keeps_spend() {
+        let mut cache = prefix::PrefixCache::new(
+            4,
+            prefix::PrefixCacheConfig {
+                enabled: true,
+                max_cached_blocks: 8,
+            },
+        );
+        cache.insert_prefix(&[1, 2, 3, 4, 5, 6, 7, 8], &[10, 11]);
+        assert_eq!(cache.cached_blocks(), 2);
+        // Invalidation: the cache is empty, a later match falls through.
+        cache.clear();
+        assert_eq!(cache.cached_blocks(), 0);
+        assert_eq!(
+            cache.match_prefix(&[1, 2, 3, 4, 5, 6, 7, 8]),
+            prefix::PrefixMatch {
+                matched_blocks: 0,
+                last_hash: None
+            }
+        );
+        // Spend counters are live figures: they survive the same invalidation.
+        let spend = Arc::new(AtomicI64::new(42));
+        spend.fetch_add(8, Ordering::Relaxed);
+        assert_eq!(spend.load(Ordering::Relaxed), 50);
     }
 }

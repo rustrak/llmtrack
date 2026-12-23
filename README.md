@@ -142,6 +142,11 @@ back to another model. Fallbacks also apply to context-window and
 content-policy errors, so a prompt too long for one model can go to one that
 takes it.
 
+A request can also go to the deployment that already holds its token prefix:
+`router_settings.prefix` enables prefix caching (bounded by
+`max_cached_blocks`), and `per_key` isolates the cache by access key so one
+key never matches another's prefixes. Off, the cache is shared across keys.
+
 <img width="2000" height="840" alt="wp-models" src="https://github.com/user-attachments/assets/2e1c9ffb-a9c1-48f6-bdd2-99ea406a9639" />
 
 

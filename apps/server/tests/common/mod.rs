@@ -1,8 +1,6 @@
 //! Shared test harness: an isolated database per test, the real app wiring
 //! on top of it, and a scripted fake provider to proxy to.
 
-#![allow(dead_code)]
-
 pub mod upstream;
 
 use actix_http::Request;

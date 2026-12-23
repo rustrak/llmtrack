@@ -371,7 +371,17 @@
       "addFallback": "Añadir alternativa",
       "removeFallback": "Quitar {name}",
       "save": "Guardar ajustes del router",
-      "saved": "Ajustes del router guardados"
+      "saved": "Ajustes del router guardados",
+      "prefix": {
+        "title": "Caché de prefijos",
+        "hint": "Envía una petición al despliegue que ya contiene su prefijo de tokens.",
+        "enabled": "Activar caché de prefijos",
+        "enabledHint": "Cuando está activo, una petición cuyo prefijo está en caché se enruta al despliegue que lo contiene.",
+        "max_cached_blocks": "Máximo de bloques en caché",
+        "max_cached_blocksHint": "Cuántos prefijos conserva la caché por despliegue. Máximo 1.000.000.",
+        "perKey": "Aislar prefijos por clave",
+        "perKeyHint": "Cuando está activo, cada clave solo coincide con los prefijos que sus propias peticiones han cacheado. Cuando está inactivo, la caché se comparte entre claves."
+      }
     },
     "pricingMode": {
       "title": "Precio",

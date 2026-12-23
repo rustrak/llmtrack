@@ -111,6 +111,13 @@ export const routerSettingsSchema = z.object({
   fallbacks: fallbackListSchema,
   context_window_fallbacks: fallbackListSchema,
   content_policy_fallbacks: fallbackListSchema,
+  prefix: z
+    .object({
+      enabled: z.boolean(),
+      max_cached_blocks: z.number(),
+      per_key: z.boolean(),
+    })
+    .optional(),
 });
 export type RouterSettings = z.infer<typeof routerSettingsSchema>;
 

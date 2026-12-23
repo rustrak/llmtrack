@@ -168,6 +168,14 @@ pub async fn set_router(pool: &DbPool, settings: &RouterSettings) -> AppResult<R
             }
         }
     }
+    if let Some(policy) = &settings.prefix {
+        if policy.max_cached_blocks > 1_000_000 {
+            return Err(AppError::Validation(
+                "prefix.max_cached_blocks must be at most 1000000".to_string(),
+            )
+            .with_field("prefix", FieldErrorCode::Invalid));
+        }
+    }
     let json = serde_json::to_string(settings).map_err(|e| AppError::Internal(e.to_string()))?;
     set(pool, ROUTER, Some(&json)).await?;
     Ok(settings.clone())

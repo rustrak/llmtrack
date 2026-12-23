@@ -69,6 +69,7 @@ async fn chat(
         end_user: None,
         tags: vec!["playground".into()],
         slot,
+        prefix_cached: std::sync::atomic::AtomicI64::new(0),
     });
     router::run(gateway, &caller.key, &model, |route| {
         forward::openai_json(

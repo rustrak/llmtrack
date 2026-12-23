@@ -47,6 +47,25 @@ describe('router form', () => {
     expect(values.num_retries).toBe('2');
     expect(
       toRouterPayload({ ...values, num_retries: '0', cooldown_time: '30' }),
-    ).toEqual({ ...settings, num_retries: 0, cooldown_time: 30 });
+    ).toEqual({
+      ...settings,
+      num_retries: 0,
+      cooldown_time: 30,
+      prefix: { enabled: false, max_cached_blocks: 0, per_key: false },
+    });
+  });
+
+  it('round-trips prefix.enabled and prefix.max_cached_blocks byte-identically', () => {
+    // The 0 bound: enabled true/false at max_cached_blocks 0 round-trips unchanged.
+    for (const enabled of [true, false]) {
+      const bound = { ...settings, prefix: { enabled, max_cached_blocks: 0 } };
+      const once = routerDefaults(bound);
+      expect(routerDefaults(toRouterPayload(once))).toEqual(once);
+    }
+    // A nonzero bound round-trips too, and an absent prefix defaults to the 0 bound.
+    const nonzero = { ...settings, prefix: { enabled: true, max_cached_blocks: 7 } };
+    const once = routerDefaults(nonzero);
+    expect(routerDefaults(toRouterPayload(once))).toEqual(once);
+    expect(routerDefaults(settings).prefix).toEqual({ enabled: false, max_cached_blocks: '0', per_key: false });
   });
 });

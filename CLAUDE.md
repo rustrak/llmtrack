@@ -58,3 +58,6 @@ First run: `SECRET_KEY=$(openssl rand -hex 32)` and
 - Conventional commits, in English.
 - Releases go through changesets (`server` and `dashboard` are one fixed
   version); the `llmtrack-release-commit` skill writes the changeset.
+- Routing is weight-only with retries, cooldowns and fallbacks. Prefix routing
+  (`router_settings.prefix`) optionally sends a request to the deployment that
+  already holds its token prefix; `per_key` isolates the cache by access key.

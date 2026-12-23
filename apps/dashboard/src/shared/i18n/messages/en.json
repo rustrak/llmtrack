@@ -371,7 +371,17 @@
       "addFallback": "Add fallback",
       "removeFallback": "Remove {name}",
       "save": "Save router settings",
-      "saved": "Router settings saved"
+      "saved": "Router settings saved",
+      "prefix": {
+        "title": "Prefix caching",
+        "hint": "Send a request to the deployment that already holds its token prefix.",
+        "enabled": "Enable prefix caching",
+        "enabledHint": "When on, a request whose prefix is cached is routed to the deployment holding it.",
+        "max_cached_blocks": "Max cached blocks",
+        "max_cached_blocksHint": "How many prefixes the cache keeps per deployment. At most 1,000,000.",
+        "perKey": "Isolate prefixes per key",
+        "perKeyHint": "When on, each key only matches the prefixes its own requests cached. When off, the cache is shared across keys."
+      }
     },
     "pricingMode": {
       "title": "Pricing",

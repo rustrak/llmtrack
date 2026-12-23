@@ -150,7 +150,11 @@ impl Meter {
             status_code: status,
             prompt_tokens: usage.prompt_tokens,
             completion_tokens: usage.completion_tokens,
-            cached_tokens: usage.cached_tokens,
+            cached_tokens: usage.cached_tokens
+                + self
+                    .caller
+                    .prefix_cached
+                    .load(std::sync::atomic::Ordering::Relaxed),
             cache_write_tokens: usage.cache_write_tokens,
             reasoning_tokens: usage.reasoning_tokens,
             cost_nanos: cost,
