@@ -3,13 +3,25 @@ version = 2
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
 ignore = [
-    # zip < 9: extraction (`ZipArchive::extract`, `ZipStreamReader::extract`)
-    # follows symlinks and keeps SUID bits. Only imprenta-xlsx pulls zip 7, and
-    # it only writes workbooks, never extracts one. Drop these once imprenta
-    # releases on zip >= 9.
+    # `zip` 7, pulled in by imprenta-xlsx, which only writes workbooks and never
+    # opens an archive. All of these are in reading or extracting one. Drop them
+    # once imprenta releases on zip >= 9.
     { id = "RUSTSEC-2026-0367", reason = "zip 7 via imprenta-xlsx only writes archives" },
     { id = "RUSTSEC-2026-0368", reason = "zip 7 via imprenta-xlsx only writes archives" },
     { id = "RUSTSEC-2026-0369", reason = "zip 7 via imprenta-xlsx only writes archives" },
+    { id = "RUSTSEC-2026-0429", reason = "zip 7 via imprenta-xlsx only writes archives" },
+    { id = "RUSTSEC-2026-0545", reason = "zip 7 via imprenta-xlsx only writes archives" },
+    { id = "RUSTSEC-2026-0546", reason = "zip 7 via imprenta-xlsx only writes archives" },
+    { id = "RUSTSEC-2026-0547", reason = "zip 7 via imprenta-xlsx only writes archives" },
+    { id = "RUSTSEC-2026-0548", reason = "zip 7 via imprenta-xlsx only writes archives" },
+    # `chrono` is flagged unmaintained, with no fixed release. sqlx, rmcp and
+    # schemars require it too, so dropping it is not in our hands yet.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no alternative reachable: required by sqlx and rmcp" },
+    # `cookie` 0.16, required by actix-session through actix-web's `cookies`
+    # feature: private cookie nonces can repeat in a process that calls fork().
+    # llmtrack never forks; actix workers are threads. Drop this once
+    # actix-session moves to cookie >= 0.18.3.
+    { id = "RUSTSEC-2026-0594", reason = "the server never forks; actix-session requires cookie 0.16" },
 ]
 [licenses]
 version = 2
