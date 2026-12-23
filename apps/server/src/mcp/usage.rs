@@ -99,6 +99,11 @@ pub struct RequestsArgs {
     model: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     exclude_model: Vec<String>,
+    /// Deployment IDs: the providers behind a model name (`model_id` of a request)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    model_id: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    exclude_model_id: Vec<i64>,
     /// Label IDs (keys carrying one of them now)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     label_id: Vec<i64>,

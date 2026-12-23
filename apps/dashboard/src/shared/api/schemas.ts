@@ -366,6 +366,47 @@ export const usageSchema = z.object({
 });
 export type Usage = z.infer<typeof usageSchema>;
 
+const performanceShape = {
+  /** Requests that ended here. */
+  requests: z.number(),
+  failed_requests: z.number(),
+  /** Null when no successful request has one, as every median here. */
+  latency_p50_ms: z.number().nullable(),
+  latency_p95_ms: z.number().nullable(),
+  ttft_p50_ms: z.number().nullable(),
+  ttft_p95_ms: z.number().nullable(),
+  /** How fast one request is written: the median. */
+  request_tokens_per_second: z.number().nullable(),
+  /** Output tokens of every request together. */
+  tokens_per_second: z.number(),
+  concurrency_avg: z.number(),
+  concurrency_peak: z.number(),
+};
+const performanceStatsSchema = z.object(performanceShape);
+export type PerformanceStats = z.infer<typeof performanceStatsSchema>;
+
+const performanceDeploymentSchema = z.object({
+  model_id: z.number().nullable(),
+  model_name: z.string(),
+  provider: z.string(),
+  /** Null once the deployment is deleted. */
+  upstream_model: z.string().nullable(),
+  api_base: z.string().nullable(),
+  ...performanceShape,
+});
+export type PerformanceDeployment = z.infer<typeof performanceDeploymentSchema>;
+
+export const performanceSchema = z.object({
+  from: z.string(),
+  to: z.string(),
+  bucket_seconds: z.number(),
+  totals: performanceStatsSchema,
+  /** Every bucket, quiet ones included. */
+  buckets: z.array(z.object({ at: z.string(), ...performanceShape })),
+  by_deployment: z.array(performanceDeploymentSchema),
+});
+export type Performance = z.infer<typeof performanceSchema>;
+
 export const logLineSchema = z.object({
   id: z.number(),
   request_id: z.string(),
@@ -392,6 +433,8 @@ export const logLineSchema = z.object({
   total_tokens: z.number(),
   cost_usd: z.number(),
   latency_ms: z.number(),
+  /** Until the first generated token; null when it was not streamed. */
+  ttft_ms: z.number().nullable(),
   stream: z.boolean(),
   error: z.string().nullable(),
   /** Its key kept the request and the reply. */

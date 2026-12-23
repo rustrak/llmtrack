@@ -4,7 +4,6 @@ import {
   cn,
   Sparkline,
   Text,
-  TimeSeriesChart,
   TrendDownIcon,
   TrendUpIcon,
 } from '@rustrak/ui';
@@ -13,13 +12,16 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  Line,
+  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
 import { useFormatter, useTranslations } from 'use-intl';
-import type { Granularity } from '../../model/series';
+import { type Granularity, isolated } from '../../model/series';
+import { useDragSelect } from './use-drag-select';
 
 /** The categorical slots in fixed order, then the reserved gray for Other. */
 export const SERIES_COLORS = [
@@ -82,13 +84,16 @@ export function ChartCard({
 export function KpiTile({
   label,
   value,
-  change,
+  change = null,
+  note,
   spark,
 }: {
   label: string;
   value: string;
   /** Against the previous period, as a fraction; `null` when there was none. */
-  change: number | null;
+  change?: number | null;
+  /** Said instead of the change, where there is no period to compare. */
+  note?: string;
   spark: number[];
 }) {
   const t = useTranslations('usage');
@@ -114,7 +119,9 @@ export function KpiTile({
         </Text>
         <div className="flex items-end justify-between gap-2">
           <span className="flex min-w-0 items-center gap-0.5 truncate text-fg-subtle text-meta tabular-nums">
-            {change === null ? (
+            {note !== undefined ? (
+              note
+            ) : change === null ? (
               t('kpi.noPrevious')
             ) : (
               <>
@@ -174,7 +181,10 @@ function Tick({
   );
 }
 
-/** Every series of the hovered bucket, largest first, with the total. */
+/**
+ * Every series of the hovered bucket, largest first. Of a stack, with the
+ * total and without the empty ones.
+ */
 function StackTooltip({
   active,
   payload,
@@ -190,15 +200,16 @@ function StackTooltip({
   series: Series[];
   format: (value: number) => string;
   bucketLabel: (bucket: string) => string;
-  totalLabel: string;
+  totalLabel?: string;
 }) {
   if (!active || !payload?.length) return null;
   const rows = payload
+    .filter((p) => p.value != null && (!totalLabel || Number(p.value) > 0))
     .map((p) => ({
       series: series.find((s) => s.key === p.dataKey),
-      value: Number(p.value ?? 0),
+      value: Number(p.value),
     }))
-    .filter((r) => r.series && r.value > 0)
+    .filter((r) => r.series)
     .sort((a, b) => b.value - a.value);
   const total = rows.reduce((sum, r) => sum + r.value, 0);
   return (
@@ -224,7 +235,7 @@ function StackTooltip({
           </span>
         </div>
       ))}
-      {rows.length > 1 && (
+      {totalLabel && rows.length > 1 && (
         <div className="mt-1 flex items-center gap-2 border-border-divider border-t pt-1.5">
           <span className="flex-1 text-fg text-meta">{totalLabel}</span>
           <span className="font-mono text-fg text-mono-sm tabular-nums">
@@ -236,6 +247,8 @@ function StackTooltip({
   );
 }
 
+const SELECTABLE = 'cursor-crosshair select-none';
+
 /**
  * Stacked bars over time, one segment per series, with a legend. Drawn here
  * rather than with the design system's `BarsChart` for the tooltip's total.
@@ -246,6 +259,7 @@ export function StackedBars({
   format,
   bucketLabel,
   height = 288,
+  onSelect,
 }: {
   rows: Record<string, number | string>[];
   series: Series[];
@@ -253,15 +267,20 @@ export function StackedBars({
   bucketLabel: (bucket: string) => string;
   /** In pixels. */
   height?: number;
+  /** Dragging from one bucket to another, or clicking one. */
+  onSelect?: (from: string, to: string) => void;
 }) {
   const t = useTranslations('usage');
+  const { handlers, area } = useDragSelect(onSelect);
+  const dense = rows.length > 90;
   return (
-    <figure className="min-w-0">
+    <figure className={cn('min-w-0', onSelect && SELECTABLE)}>
       <ResponsiveContainer width="100%" height={height}>
         <BarChart
           data={rows}
           margin={{ top: 4, right: 4, bottom: 0, left: 0 }}
-          barCategoryGap="24%"
+          barCategoryGap={dense ? 0 : '24%'}
+          {...handlers}
         >
           <CartesianGrid
             vertical={false}
@@ -303,12 +322,14 @@ export function StackedBars({
               fill={s.color}
               // The 1 px surface seam between bands; rounded only on top.
               stroke="var(--surface)"
-              strokeWidth={1}
+              // Hundreds of bars are thinner than the seam: it would hide them.
+              strokeWidth={dense ? 0 : 1}
               radius={i === series.length - 1 ? [2, 2, 0, 0] : 0}
               maxBarSize={48}
               isAnimationActive={false}
             />
           ))}
+          {area}
         </BarChart>
       </ResponsiveContainer>
       <Legend series={series} />
@@ -316,27 +337,89 @@ export function StackedBars({
   );
 }
 
-/** One measure over time as a line; buckets without a value leave a gap. */
-export function TrendLine({
+/**
+ * Measures over time as lines. A bucket without a value leaves a gap, and
+ * one alone between gaps gets a dot: the line would not show it at all.
+ */
+export function Lines({
   rows,
+  series,
   format,
   bucketLabel,
-  name,
+  onSelect,
 }: {
-  rows: { bucket: string; value: number | null }[];
+  rows: Record<string, number | string | null>[];
+  series: Series[];
   format: (value: number) => string;
   bucketLabel: (bucket: string) => string;
-  name: string;
+  /** Dragging from one bucket to another, or clicking one. */
+  onSelect?: (from: string, to: string) => void;
 }) {
+  const { handlers, area } = useDragSelect(onSelect);
   return (
-    <TimeSeriesChart
-      data={rows}
-      series={[{ key: 'value', label: name }]}
-      xKey="bucket"
-      height={224}
-      formatX={(bucket) => bucketLabel(String(bucket))}
-      formatY={format}
-      label={name}
-    />
+    <figure className={cn('min-w-0', onSelect && SELECTABLE)}>
+      <ResponsiveContainer width="100%" height={224}>
+        <LineChart
+          data={rows}
+          margin={{ top: 4, right: 4, bottom: 0, left: 0 }}
+          {...handlers}
+        >
+          <CartesianGrid
+            vertical={false}
+            stroke="var(--border-divider)"
+            strokeDasharray="3 3"
+          />
+          <XAxis
+            dataKey="bucket"
+            tick={<Tick axis="x" format={bucketLabel} />}
+            axisLine={false}
+            tickLine={false}
+            interval="preserveStartEnd"
+            minTickGap={32}
+          />
+          <YAxis
+            tick={<Tick axis="y" format={(v) => format(Number(v))} />}
+            axisLine={false}
+            tickLine={false}
+            tickCount={4}
+            width={72}
+          />
+          <Tooltip
+            cursor={{ stroke: 'var(--border-strong)', strokeDasharray: '3 3' }}
+            isAnimationActive={false}
+            content={
+              <StackTooltip
+                series={series}
+                format={format}
+                bucketLabel={bucketLabel}
+              />
+            }
+          />
+          {series.map((s) => {
+            const values = rows.map((row) => row[s.key] as number | null);
+            return (
+              <Line
+                key={s.key}
+                dataKey={s.key}
+                type="linear"
+                stroke={s.color}
+                strokeWidth={2}
+                dot={({ cx, cy, index }) =>
+                  isolated(values, index) ? (
+                    <circle key={index} cx={cx} cy={cy} r={3} fill={s.color} />
+                  ) : (
+                    <g key={index} />
+                  )
+                }
+                activeDot={{ r: 3.5, stroke: 'var(--surface)', strokeWidth: 2 }}
+                isAnimationActive={false}
+              />
+            );
+          })}
+          {area}
+        </LineChart>
+      </ResponsiveContainer>
+      <Legend series={series} />
+    </figure>
   );
 }

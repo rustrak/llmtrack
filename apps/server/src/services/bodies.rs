@@ -135,6 +135,7 @@ struct ExportRow {
     reasoning_tokens: i64,
     cost_nanos: i64,
     latency_ms: i64,
+    ttft_ms: Option<i64>,
     stream: bool,
     error: Option<String>,
     request: String,
@@ -167,6 +168,7 @@ impl ExportRow {
                 "reasoning_tokens": self.reasoning_tokens,
                 "cost_usd": nanos_to_usd(self.cost_nanos),
                 "latency_ms": self.latency_ms,
+                "ttft_ms": self.ttft_ms,
                 "stream": self.stream,
                 "error": self.error,
                 "request": request,
@@ -228,14 +230,14 @@ pub async fn export(
                             l.status_code, l.key_id, k.name AS key_name, l.team_id, t.name AS team_name,
                             l.user_id, l.end_user, l.tags, l.prompt_tokens, l.completion_tokens,
                             l.cached_tokens, l.cache_write_tokens, l.reasoning_tokens, l.cost_nanos,
-                            l.latency_ms, l.stream, l.error, b.request, b.response
+                            l.latency_ms, l.ttft_ms, l.stream, l.error, b.request, b.response
                      FROM request_logs l
                      JOIN request_bodies b ON b.request_id = l.request_id
                      LEFT JOIN teams t ON t.id = l.team_id
                      LEFT JOIN api_keys k ON k.id = l.key_id
-                     WHERE {} AND l.id < $20
+                     WHERE {} AND l.id < $22
                      ORDER BY l.id DESC
-                     LIMIT $21",
+                     LIMIT $23",
                     *LOG_FILTER
                 );
                 let rows = bind_log_filter!(

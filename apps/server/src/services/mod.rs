@@ -7,6 +7,7 @@ pub mod labels;
 pub mod models;
 pub mod oauth;
 pub mod people;
+pub mod performance;
 pub mod report;
 pub mod settings;
 pub mod teams;

@@ -87,14 +87,16 @@ macro_rules! bind_scope {
     };
 }
 
+pub(crate) use bind_scope;
+
 /// SQL for "`column` is one of the JSON list `$n`", true when `$n` is null.
-fn among(column: &str, n: u8, ints: bool) -> String {
+pub(crate) fn among(column: &str, n: u8, ints: bool) -> String {
     format!("(${n} IS NULL OR {column} IN ({}))", values(n, ints))
 }
 
 /// SQL for "`column` is not one of the JSON list `$n`". Rows without a
 /// value (a personal key's team, a key of no one) are never left out.
-fn not_among(column: &str, n: u8, ints: bool) -> String {
+pub(crate) fn not_among(column: &str, n: u8, ints: bool) -> String {
     format!(
         "(${n} IS NULL OR {column} IS NULL OR {column} NOT IN ({}))",
         values(n, ints)
@@ -111,7 +113,7 @@ fn values(n: u8, ints: bool) -> String {
 }
 
 /// Keys carrying (or not) one of the labels of list `$n`, now.
-fn labelled(key: &str, n: u8, carrying: bool) -> String {
+pub(crate) fn labelled(key: &str, n: u8, carrying: bool) -> String {
     let not = if carrying { "" } else { "NOT " };
     format!(
         "(${n} IS NULL OR {key} {not}IN (SELECT key_id FROM key_labels WHERE label_id IN ({})))",
@@ -719,7 +721,7 @@ pub async fn requests(
                 l.model_id, l.end_user, l.tags AS tags_json,
                 k.name AS key_name, k.last4, l.model_name, l.provider, l.status_code,
                 l.prompt_tokens, l.completion_tokens, l.cached_tokens, l.cache_write_tokens,
-                l.reasoning_tokens, l.endpoint, l.cost_nanos, l.latency_ms, l.stream, l.error
+                l.reasoning_tokens, l.endpoint, l.cost_nanos, l.latency_ms, l.ttft_ms, l.stream, l.error
          FROM request_logs l
          LEFT JOIN teams t ON t.id = l.team_id
          LEFT JOIN api_keys k ON k.id = l.key_id
@@ -769,6 +771,11 @@ pub struct LogQuery {
     pub model: List<String>,
     #[serde(default)]
     pub exclude_model: List<String>,
+    /// The deployments that answered: the providers behind a model name.
+    #[serde(default)]
+    pub model_id: List<i64>,
+    #[serde(default)]
+    pub exclude_model_id: List<i64>,
     /// Keys that carry one of these labels now.
     #[serde(default)]
     pub label_id: List<i64>,
@@ -820,6 +827,8 @@ pub struct LogEntry {
     #[serde(skip)]
     pub cost_nanos: i64,
     pub latency_ms: i64,
+    /// Until the first generated token; null when it was not streamed.
+    pub ttft_ms: Option<i64>,
     pub stream: bool,
     pub error: Option<String>,
     /// Its key kept the request and the reply (reports leave it out).
@@ -837,14 +846,15 @@ pub struct LogLine {
     pub cost_usd: f64,
 }
 
-/// The log lines `user` sees, as filtered: `$1`…`$12`, bound by
+/// The log lines `user` sees, as filtered: `$1`…`$21`, bound by
 /// [`bind_log_filter`]. `$12`, the body search, reads the full-text index:
 /// its matches are found once, then joined to the logs by request id.
 ///
 /// `$1` admin, `$2` the user, `$3` teams, `$4` keys, `$5` models, `$6`
 /// status, `$7`..`$8` the times, `$9` customers, `$10` tags, `$11` the
 /// `LIKE` search, `$12` the body search, `$13`…`$17` teams, keys, models,
-/// customers and tags left out, `$18` labels, `$19` labels left out.
+/// customers and tags left out, `$18` labels, `$19` labels left out, `$20`
+/// deployments, `$21` deployments left out.
 pub(crate) static LOG_FILTER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     let tagged = |n: u8, carrying: bool| {
         let not = if carrying { "" } else { "NOT " };
@@ -865,7 +875,7 @@ pub(crate) static LOG_FILTER: std::sync::LazyLock<String> = std::sync::LazyLock:
                 OR LOWER(l.end_user) LIKE $11 ESCAPE '\\'
                 OR LOWER(l.request_id) LIKE $11 ESCAPE '\\')
            AND ($12 IS NULL OR l.request_id IN ({}))
-           AND {} AND {} AND {} AND {} AND {} AND {} AND {}",
+           AND {} AND {} AND {} AND {} AND {} AND {} AND {} AND {} AND {}",
         among("l.team_id", 3, true),
         among("l.key_id", 4, true),
         among("l.model_name", 5, false),
@@ -879,6 +889,8 @@ pub(crate) static LOG_FILTER: std::sync::LazyLock<String> = std::sync::LazyLock:
         tagged(17, false),
         labelled("l.key_id", 18, true),
         labelled("l.key_id", 19, false),
+        among("l.model_id", 20, true),
+        not_among("l.model_id", 21, true),
     )
 });
 
@@ -926,7 +938,7 @@ impl LogFilter {
     }
 }
 
-/// Binds a [`LogFilter`] to `$1`…`$19` of [`LOG_FILTER`].
+/// Binds a [`LogFilter`] to `$1`…`$21` of [`LOG_FILTER`].
 macro_rules! bind_log_filter {
     ($query:expr, $f:expr) => {
         $query
@@ -949,6 +961,8 @@ macro_rules! bind_log_filter {
             .bind($f.query.exclude_tag.json())
             .bind($f.query.label_id.json())
             .bind($f.query.exclude_label_id.json())
+            .bind($f.query.model_id.json())
+            .bind($f.query.exclude_model_id.json())
     };
 }
 pub(crate) use bind_log_filter;
@@ -992,11 +1006,11 @@ pub async fn logs(
                 l.model_id, l.end_user, l.tags AS tags_json,
                 k.name AS key_name, k.last4, l.model_name, l.provider, l.status_code,
                 l.prompt_tokens, l.completion_tokens, l.cached_tokens, l.cache_write_tokens,
-                l.reasoning_tokens, l.endpoint, l.cost_nanos, l.latency_ms, l.stream, l.error,
+                l.reasoning_tokens, l.endpoint, l.cost_nanos, l.latency_ms, l.ttft_ms, l.stream, l.error,
                 EXISTS (SELECT 1 FROM request_bodies b WHERE b.request_id = l.request_id) AS has_body
          {from}
          ORDER BY {order}
-         LIMIT $20 OFFSET $21"
+         LIMIT $22 OFFSET $23"
     ))),
         filter
     )

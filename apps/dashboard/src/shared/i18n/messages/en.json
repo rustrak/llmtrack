@@ -579,10 +579,7 @@
       "days30": "Last 30 days",
       "days90": "Last 90 days",
       "month": "This month",
-      "lastMonth": "Last month",
-      "custom": "Custom range",
-      "from": "From",
-      "to": "To"
+      "lastMonth": "Last month"
     },
     "table": {
       "requests": "Requests",
@@ -643,7 +640,8 @@
       "reasoning": "Reasoning",
       "latency": "Average latency",
       "noModelSplit": "Customers and tags are not split by model: clear the model filter to see them.",
-      "metric": "Measure"
+      "metric": "Measure",
+      "hint": "Click a day to see its performance; drag to narrow the range."
     },
     "chartTitle": "{metric} by {group}",
     "splitBy": "Split by",
@@ -749,6 +747,41 @@
       "excluded": "{filter}: all but {values}"
     },
     "label": "Label",
+    "view": {
+      "label": "View",
+      "spend": "Spend",
+      "performance": "Performance"
+    },
+    "window": {
+      "m5": "5 min",
+      "m15": "15 min",
+      "h1": "1 hour",
+      "h6": "6 hours",
+      "h24": "24 hours"
+    },
+    "performance": {
+      "refresh": "Refresh",
+      "latency": "Latency",
+      "latencyP95": "Latency p95",
+      "ttft": "Time to first token",
+      "ttftShort": "First token",
+      "throughput": "Throughput",
+      "requestSpeed": "Speed per request",
+      "concurrency": "Concurrency",
+      "median": "Median",
+      "slowest": "p95",
+      "peak": "Peak",
+      "mean": "Average",
+      "p95": "p95 {value}",
+      "perSecond": "{value} per second",
+      "perRequest": "{value} per request",
+      "average": "{value} on average",
+      "tokensPerSecond": "{value} tok/s",
+      "byDeployment": "By deployment",
+      "deployment": "Deployment",
+      "hint": "Drag over a chart to zoom in. Requests appear once they finish; first tokens are timed on streams only.",
+      "seeLogs": "See these requests"
+    },
     "filterPlaceholder": "Filter by team, key, model or label"
   },
   "logs": {
@@ -777,7 +810,9 @@
       "allKeys": "All keys",
       "endUser": "Customer",
       "tag": "Tag",
-      "label": "Label"
+      "label": "Label",
+      "deployment": "Deployment",
+      "conversation": "Conversation"
     },
     "table": {
       "time": "Time",
@@ -816,7 +851,8 @@
       "deployment": "deployment #{id}",
       "endUser": "Customer",
       "tags": "Tags",
-      "content": "Content"
+      "content": "Content",
+      "ttft": "First token"
     },
     "forEndUser": "for {user}",
     "search": "Search model, customer or request",
@@ -831,8 +867,7 @@
       "request": "Request",
       "response": "Response",
       "noResponse": "No response was kept."
-    },
-    "searchConversations": "Search in conversations"
+    }
   },
   "users": {
     "meta": {
@@ -1077,11 +1112,6 @@
     "range": "{first}–{last} of {total}",
     "noResults": "No results",
     "noResultsHint": "Nothing matches these filters. Try other ones, or clear them.",
-    "filterIs": "is",
-    "filterIsNot": "is not",
-    "filterNot": "not",
-    "filterMore": "+{count}",
-    "excludeValues": "Leave out these {filter} values",
     "rowsPerPage": "Rows {size}",
     "rowsOption": "{size} rows",
     "selected": "{count, plural, other {# selected}}",
@@ -1115,7 +1145,20 @@
     "filterAndSearch": "Filter by key:value, or search…",
     "addFilter": "Add a filter…",
     "clearAll": "Clear filters and search",
-    "excludedField": "{field} is not"
+    "customRange": "Custom range",
+    "from": "From",
+    "to": "To",
+    "excludedField": "{field} is not",
+    "typeValue": "Type and press Enter",
+    "noValues": "Nothing to pick yet",
+    "moreFilters": "Filter",
+    "filterIs": "is",
+    "filterIsNot": "is not",
+    "noFilterMatches": "No filter has “{text}”",
+    "applyRange": "Apply",
+    "periodIncomplete": "One of the dates is incomplete",
+    "periodOrder": "“To” has to come after “From”",
+    "periodLong": "{hours} hours at most"
   },
   "people": {
     "meta": {

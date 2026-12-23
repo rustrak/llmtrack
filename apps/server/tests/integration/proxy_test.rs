@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 /// Registers a model on the fake upstream ($2.50 in / $10 out per 1M tokens),
 /// a team and a key, and returns the raw key.
-async fn key_for<S>(
+pub(crate) async fn key_for<S>(
     app: &mut TestApp<S>,
     upstream: &Upstream,
     provider: &str,
@@ -68,7 +68,7 @@ where
     model
 }
 
-fn chat(model: &str) -> Value {
+pub(crate) fn chat(model: &str) -> Value {
     json!({
         "model": model,
         "messages": [

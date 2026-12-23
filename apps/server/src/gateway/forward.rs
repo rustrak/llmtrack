@@ -81,6 +81,8 @@ pub struct Meter {
     started: Instant,
     request_id: String,
     stream: bool,
+    /// Set by a stream's first generated token.
+    ttft_ms: Option<i64>,
     /// Only for keys that keep them.
     bodies: Option<Box<Bodies>>,
 }
@@ -101,6 +103,7 @@ impl Meter {
             started: Instant::now(),
             request_id: uuid::Uuid::new_v4().to_string(),
             stream,
+            ttft_ms: None,
             bodies: None,
         }
     }
@@ -121,6 +124,10 @@ impl Meter {
         if let Some(bodies) = self.bodies.as_mut().filter(|_| !reply.is_null()) {
             bodies.response = Some(reply.clone());
         }
+    }
+
+    fn elapsed_ms(&self) -> i64 {
+        i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX)
     }
 
     /// Charges the counters now and builds the event for the writer.
@@ -147,7 +154,8 @@ impl Meter {
             cache_write_tokens: usage.cache_write_tokens,
             reasoning_tokens: usage.reasoning_tokens,
             cost_nanos: cost,
-            latency_ms: i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX),
+            latency_ms: self.elapsed_ms(),
+            ttft_ms: self.ttft_ms,
             stream: self.stream,
             error,
             at: Utc::now(),
@@ -814,6 +822,27 @@ struct Metered {
     done: bool,
 }
 
+/// Whether a provider's stream event carries something the model generated
+/// (text, reasoning, a tool call), in any of the three dialects. Openings,
+/// pings and roles arrive before the model has produced anything.
+fn generates(event: &Value) -> bool {
+    if let Some(kind) = event["type"].as_str() {
+        // Anthropic's `content_block_delta`, the Responses API's `….delta`.
+        return kind == "content_block_delta" || kind.ends_with(".delta");
+    }
+    let choice = &event["choices"][0];
+    let filled = |v: &Value| match v {
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+        _ => false,
+    };
+    filled(&choice["text"])
+        || choice["delta"]
+            .as_object()
+            .is_some_and(|delta| delta.iter().any(|(k, v)| k != "role" && filled(v)))
+}
+
 impl Metered {
     fn new(response: reqwest::Response, mode: Mode, meter: Meter) -> Self {
         Self {
@@ -841,6 +870,11 @@ impl Metered {
     }
 
     fn process_event(&mut self, raw: &[u8], data: &str, out: &mut Vec<u8>) {
+        if let Some(meter) = self.meter.as_mut().filter(|m| m.ttft_ms.is_none()) {
+            if serde_json::from_str::<Value>(data).is_ok_and(|event| generates(&event)) {
+                meter.ttft_ms = Some(meter.elapsed_ms());
+            }
+        }
         match &mut self.mode {
             Mode::OpenAi {
                 endpoint,
@@ -1030,5 +1064,32 @@ mod tests {
         let body = json!({"messages": [{"role": "user", "content": "abcdefgh"},
                                       {"role": "user", "content": [{"type": "text", "text": "abcd"}]}]});
         assert_eq!(estimate_tokens(&body), 3);
+    }
+
+    #[test]
+    fn only_generated_content_is_a_first_token() {
+        let delta = |delta: Value| json!({"choices": [{"index": 0, "delta": delta}]});
+        for event in [
+            delta(json!({"content": "Hi"})),
+            delta(json!({"reasoning_content": "Let me"})),
+            delta(json!({"role": "assistant", "tool_calls": [{"index": 0}]})),
+            json!({"choices": [{"text": "Hi"}]}),
+            json!({"type": "content_block_delta", "delta": {"thinking": "Let me"}}),
+            json!({"type": "response.output_text.delta", "delta": "Hi"}),
+        ] {
+            assert!(generates(&event), "{event}");
+        }
+        for event in [
+            delta(json!({"role": "assistant", "content": ""})),
+            delta(json!({"role": "assistant", "content": null, "tool_calls": []})),
+            delta(json!({})),
+            json!({"choices": [], "usage": {"prompt_tokens": 1}}),
+            json!({"type": "message_start", "message": {}}),
+            json!({"type": "content_block_start", "content_block": {"text": ""}}),
+            json!({"type": "ping"}),
+            json!({"type": "response.created"}),
+        ] {
+            assert!(!generates(&event), "{event}");
+        }
     }
 }

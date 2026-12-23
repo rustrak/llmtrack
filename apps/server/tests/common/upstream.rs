@@ -4,10 +4,12 @@
 //! The upstream model name scripts the answer: `fail-500` answers 500,
 //! `bad-key` answers 401, `rate-limited` 429, `too-long` a context-window
 //! 400, `unsafe` a content-policy 400, `flaky-once` 500 on its first call
-//! and success after; `slow` succeeds after 300 ms; anything else succeeds with 10 prompt tokens and 20
+//! and success after; `slow` succeeds after 300 ms; `paced` streams its opening
+//! event at once and each word 150 ms after what came before; anything else succeeds with 10 prompt tokens and 20
 //! completion tokens.
 
 use actix_web::{web, App, HttpRequest, HttpResponse, HttpServer};
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
@@ -138,7 +140,27 @@ fn calls_to(req: &HttpRequest, model: &str) -> usize {
         .count()
 }
 
-fn sse(events: Vec<Value>, done: bool) -> HttpResponse {
+/// An event stream that waits 150 ms before each word when `model` is `paced`.
+fn event_stream(model: &str, body: String) -> HttpResponse {
+    let paced = model == "paced";
+    let events: Vec<String> = body.split_inclusive("\n\n").map(String::from).collect();
+    HttpResponse::Ok()
+        .content_type("text/event-stream")
+        .streaming(
+            futures_util::stream::iter(events).then(move |event| async move {
+                if paced
+                    && ["\"Hello\"", "\" world\""]
+                        .iter()
+                        .any(|w| event.contains(w))
+                {
+                    actix_web::rt::time::sleep(std::time::Duration::from_millis(150)).await;
+                }
+                Ok::<_, actix_web::Error>(web::Bytes::from(event))
+            }),
+        )
+}
+
+fn sse(model: &str, events: Vec<Value>, done: bool) -> HttpResponse {
     let mut body = String::new();
     for event in events {
         body.push_str(&format!("data: {event}\n\n"));
@@ -146,9 +168,7 @@ fn sse(events: Vec<Value>, done: bool) -> HttpResponse {
     if done {
         body.push_str("data: [DONE]\n\n");
     }
-    HttpResponse::Ok()
-        .content_type("text/event-stream")
-        .body(body)
+    event_stream(model, body)
 }
 
 async fn openai_chat(req: HttpRequest, body: web::Json<Value>) -> HttpResponse {
@@ -187,7 +207,7 @@ async fn openai_chat(req: HttpRequest, body: web::Json<Value>) -> HttpResponse {
                                "model": model, "choices": [], "usage": usage}),
             );
         }
-        return sse(events, true);
+        return sse(&model, events, true);
     }
     HttpResponse::Ok().json(json!({
         "id": "chatcmpl-1",
@@ -223,7 +243,7 @@ async fn openai_completions(req: HttpRequest, body: web::Json<Value>) -> HttpRes
                 json!({"id": "cmpl-1", "object": "text_completion", "choices": [], "usage": usage}),
             );
         }
-        return sse(events, true);
+        return sse(body["model"].as_str().unwrap_or_default(), events, true);
     }
     HttpResponse::Ok().json(
         json!({"id": "cmpl-1", "object": "text_completion", "model": body["model"],
@@ -260,9 +280,7 @@ async fn openai_responses(req: HttpRequest, body: web::Json<Value>) -> HttpRespo
         ] {
             text.push_str(&format!("event: {kind}\ndata: {data}\n\n"));
         }
-        return HttpResponse::Ok()
-            .content_type("text/event-stream")
-            .body(text);
+        return event_stream(body["model"].as_str().unwrap_or_default(), text);
     }
     HttpResponse::Ok().json(response)
 }
@@ -337,9 +355,7 @@ async fn anthropic_messages(req: HttpRequest, body: web::Json<Value>) -> HttpRes
                 event["type"].as_str().unwrap()
             ));
         }
-        return HttpResponse::Ok()
-            .content_type("text/event-stream")
-            .body(body);
+        return event_stream(&model, body);
     }
     HttpResponse::Ok().json(json!({
         "id": "msg_1",

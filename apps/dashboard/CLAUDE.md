@@ -23,6 +23,11 @@ Compiled to `dist/`, copied into `apps/server/static` by
   names itself in the trail with `usePageTrail`.
 - Settings pages follow Rustrak's: `SettingsHeader`, then `SettingSection`s of
   `SettingRow`s (`shared/ui/components/setting-row.tsx`).
+- A list's search and filters are one `FilterBar`
+  (`shared/ui/components/filter-bar.tsx`): Rustrak's query bar and, under
+  it, a button per filter (`filter-row.tsx`): the first three always, the rest
+  from a menu. A page only declares its fields. A
+  period goes inside as a `PeriodMenu`.
 
 ## Rules
 

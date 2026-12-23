@@ -40,7 +40,7 @@ import { readableMessage } from '@/shared/lib/form-errors';
 import { parseListParams } from '@/shared/lib/list-params';
 import { Choice } from '@/shared/ui/components/choice';
 import { ConfirmDialog } from '@/shared/ui/components/confirm-dialog';
-import { FilterPill, ListQueryBar } from '@/shared/ui/components/list-filters';
+import { FilterBar } from '@/shared/ui/components/filter-bar';
 import { Page } from '@/shared/ui/components/page';
 import { useCurrentUser } from '@/shared/ui/hooks/use-current-user';
 import { useListTable } from '@/shared/ui/hooks/use-list-table';
@@ -93,7 +93,7 @@ function UsersPage() {
   const navigate = useNavigate({ from: Route.fullPath });
   const set = (patch: UserListParams) =>
     navigate({ search: (prev) => ({ ...prev, page: undefined, ...patch }) });
-  const filtered = Boolean(search.q || search.role || search.status);
+  const _filtered = Boolean(search.q || search.role || search.status);
   const pending = invitations.filter((i) => i.status === 'pending').length;
   const roleOptions = ROLES.map((value) => ({ value, label: tRoles(value) }));
   const statusOptions = STATUSES.map((value) => ({
@@ -293,53 +293,25 @@ function UsersPage() {
         }
       >
         <TabPanel value="users" className="flex min-h-0 flex-1 flex-col gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <ListQueryBar
-              className="min-w-0 flex-1 sm:max-w-md max-sm:basis-full"
-              placeholder={t('search')}
-              search={search}
-              onChange={(patch) => set(patch as UserListParams)}
-              fields={[
-                {
-                  key: 'role',
-                  label: t('filters.role'),
-                  variant: 'options',
-                  multiple: false,
-                  options: roleOptions,
-                },
-                {
-                  key: 'status',
-                  label: t('filters.status'),
-                  variant: 'options',
-                  multiple: false,
-                  options: statusOptions,
-                },
-              ]}
-            />
-            <FilterPill
-              label={t('filters.role')}
-              value={search.role}
-              onChange={(v) => set({ role: ROLES.find((r) => r === v) })}
-              options={roleOptions}
-            />
-            <FilterPill
-              label={t('filters.status')}
-              value={search.status}
-              onChange={(v) => set({ status: STATUSES.find((s) => s === v) })}
-              options={statusOptions}
-            />
-            {filtered && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() =>
-                  set({ q: undefined, role: undefined, status: undefined })
-                }
-              >
-                {tTable('clearFilters')}
-              </Button>
-            )}
-          </div>
+          <FilterBar
+            placeholder={t('search')}
+            search={search}
+            onChange={(patch) => set(patch as UserListParams)}
+            fields={[
+              {
+                key: 'role',
+                label: t('filters.role'),
+                multiple: false,
+                options: roleOptions,
+              },
+              {
+                key: 'status',
+                label: t('filters.status'),
+                multiple: false,
+                options: statusOptions,
+              },
+            ]}
+          />
           <DataTable
             table={table}
             className="min-h-0 flex-1"

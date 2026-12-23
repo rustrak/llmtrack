@@ -3,10 +3,9 @@ import {
   createDataTableColumnHelper,
   DataTable,
   ExportIcon,
+  HashIcon,
   Menu,
   PayloadIcon,
-  SegmentedControl,
-  SegmentedItem,
 } from '@rustrak/ui';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
@@ -21,8 +20,10 @@ import {
   type LogFilter,
 } from '@/features/log/api/queries';
 import {
+  exactPeriod,
   LOG_WINDOWS,
   type LogWindow,
+  logPeriod,
   parseWindow,
   since,
 } from '@/features/log/model/window';
@@ -31,44 +32,40 @@ import {
   LogDetail,
   StatusBadge,
 } from '@/features/log/ui/components/log-detail';
-import { TextFilter } from '@/features/log/ui/components/text-filter';
 import { listModels } from '@/features/model/api/queries';
 import { listTeams } from '@/features/team/api/queries';
 import { unwrap } from '@/shared/api/http';
 import type { LogLine } from '@/shared/api/schemas';
 import { translator } from '@/shared/i18n/intl';
-import {
-  filterParams,
-  type ListFilter,
-  readFilter,
-} from '@/shared/lib/filters';
+import { filterParams, readFilter } from '@/shared/lib/filters';
 import { MAX_PAGE_SIZE, parseListParams } from '@/shared/lib/list-params';
-import {
-  FilterPill,
-  ListFilterPill,
-  ListQueryBar,
-} from '@/shared/ui/components/list-filters';
+import { FilterBar } from '@/shared/ui/components/filter-bar';
 import { Page } from '@/shared/ui/components/page';
+import { PeriodMenu } from '@/shared/ui/components/period-menu';
 import { useListTable } from '@/shared/ui/hooks/use-list-table';
 import { useMoney } from '@/shared/ui/hooks/use-money';
 import {
   KeysIcon,
   LabelsIcon,
   ModelsIcon,
+  PeopleIcon,
   PlaygroundIcon,
+  StatusIcon,
   TeamsIcon,
 } from '@/shared/ui/icons';
 
-type LogSearch = Omit<LogFilter, 'from'> & { window: LogWindow };
+/** An exact `from`–`to`, as Usage links to, wins over the window. */
+type LogSearch = LogFilter & { window: LogWindow };
 /** What `GET /api/logs` sorts by when not told. */
 const DEFAULT_SORT = '-created_at';
 
 export const Route = createFileRoute('/_authenticated/logs')({
   validateSearch: (search: Record<string, unknown>): LogSearch => {
-    const ids = new Set<string>(['team_id', 'key_id', 'label_id']);
+    const ids = new Set<string>(['team_id', 'key_id', 'model_id', 'label_id']);
     return {
       ...parseListParams(search),
       window: parseWindow(search.window),
+      ...exactPeriod(search),
       ...Object.assign(
         {},
         ...LOG_FILTERS.map((name) =>
@@ -86,7 +83,7 @@ export const Route = createFileRoute('/_authenticated/logs')({
   loaderDeps: ({ search }) => search,
   loader: async ({ deps: { window, ...filter } }) => {
     const [page, teams, models, keys, labels] = await Promise.all([
-      getLogs({ ...filter, from: since(window) }),
+      getLogs({ ...filter, ...logPeriod({ window, ...filter }) }),
       listTeams({ per_page: MAX_PAGE_SIZE }),
       listModels({ per_page: MAX_PAGE_SIZE }),
       // ponytail: the first 200 keys as filter options; a search box past that.
@@ -97,6 +94,7 @@ export const Route = createFileRoute('/_authenticated/logs')({
       page: unwrap(page),
       teams: unwrap(teams).data,
       models: [...new Set(unwrap(models).data.map((m) => m.name))],
+      deployments: unwrap(models).data,
       keys: unwrap(keys).data,
       labels: unwrap(labels).data,
     };
@@ -299,7 +297,8 @@ function LogsTable({
 function LogsPage() {
   const t = useTranslations('logs');
   const tTable = useTranslations('table');
-  const { page, teams, models, keys, labels } = Route.useLoaderData();
+  const { page, teams, models, deployments, keys, labels } =
+    Route.useLoaderData();
   const search = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const [open, setOpen] = useState<LogLine | null>(null);
@@ -310,6 +309,14 @@ function LogsPage() {
     '30d': t('window.month'),
     all: t('window.all'),
   };
+  // Where an exact period starts from: what the window shows now.
+  const shown = useMemo(() => {
+    const { from, to } = logPeriod(search);
+    return {
+      since: from ?? (since('30d') as string),
+      until: to ?? new Date().toISOString(),
+    };
+  }, [search]);
   // Any change but the page itself starts again from the first page.
   const set = (patch: Partial<LogSearch>) =>
     navigate({ search: (prev) => ({ ...prev, page: undefined, ...patch }) });
@@ -322,25 +329,28 @@ function LogsPage() {
           search[name] !== undefined || search[`exclude_${name}`] !== undefined,
       ),
   );
-  const filter = (name: (typeof LOG_FILTERS)[number]) => ({
-    filter: readFilter(search, name),
-    onChange: (next: ListFilter) => set(filterParams(name, next)),
-  });
   const options = (rows: readonly { id: number; name: string }[]) =>
     rows.map((x) => ({ value: String(x.id), label: x.name }));
   const teamOptions = options(teams);
   const keyOptions = options(keys);
   const modelOptions = models.map((name) => ({ value: name, label: name }));
+  const deploymentOptions = deployments.map((m) => ({
+    value: String(m.id),
+    label: `${m.name} · ${m.upstream_model} #${m.id}`,
+  }));
   const labelOptions = options(labels);
   const statusOptions = [
     { value: 'success', label: t('filters.success') },
     { value: 'error', label: t('filters.errors') },
   ];
   /** The stored request content behind what the filters show. */
-  const download = (format: ExportFormat) => {
+  const download = (as: ExportFormat) => {
     const { window, ...filter } = search;
     const link = document.createElement('a');
-    link.href = exportUrl({ ...filter, from: since(window) }, format);
+    link.href = exportUrl(
+      { ...filter, ...logPeriod({ window, ...filter }) },
+      as,
+    );
     link.click();
   };
 
@@ -375,139 +385,94 @@ function LogsPage() {
       }
     >
       <div className="flex min-h-0 flex-1 flex-col gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <ListQueryBar
-            className="order-first min-w-0 basis-full"
-            placeholder={t('search')}
-            search={search}
-            onChange={(patch) => set(patch as Partial<LogSearch>)}
-            fields={[
-              {
-                key: 'team_id',
-                label: t('filters.team'),
-                icon: TeamsIcon,
-                variant: 'options',
-                options: teamOptions,
-                exclude: true,
-              },
-              {
-                key: 'key_id',
-                label: t('filters.key'),
-                icon: KeysIcon,
-                variant: 'options',
-                options: keyOptions,
-                exclude: true,
-              },
-              {
-                key: 'model',
-                label: t('filters.model'),
-                icon: ModelsIcon,
-                variant: 'options',
-                options: modelOptions,
-                exclude: true,
-              },
-              {
-                key: 'label_id',
-                label: t('filters.label'),
-                icon: LabelsIcon,
-                variant: 'options',
-                options: labelOptions,
-                exclude: true,
-              },
-              {
-                key: 'status',
-                label: t('filters.status'),
-                variant: 'options',
-                multiple: false,
-                options: statusOptions.map((o) => ({
-                  ...o,
-                  tone: o.value === 'success' ? 'brand' : 'error',
-                })),
-              },
-              {
-                key: 'end_user',
-                label: t('filters.endUser'),
-                variant: 'text',
-                exclude: true,
-              },
-              {
-                key: 'tag',
-                label: t('filters.tag'),
-                variant: 'text',
-                exclude: true,
-              },
-              {
-                key: 'text',
-                label: t('searchConversations'),
-                variant: 'text',
-              },
-            ]}
-          />
-          <SegmentedControl
-            aria-label={t('filters.window')}
-            value={search.window}
-            onValueChange={(v) => set({ window: parseWindow(v) })}
-          >
-            {LOG_WINDOWS.map((value) => (
-              <SegmentedItem key={value} value={value}>
-                {windowLabels[value]}
-              </SegmentedItem>
-            ))}
-          </SegmentedControl>
-          <ListFilterPill
-            label={t('filters.team')}
-            {...filter('team_id')}
-            options={teamOptions}
-          />
-          <ListFilterPill
-            label={t('filters.key')}
-            {...filter('key_id')}
-            options={keyOptions}
-          />
-          <ListFilterPill
-            label={t('filters.model')}
-            {...filter('model')}
-            options={modelOptions}
-          />
-          <ListFilterPill
-            label={t('filters.label')}
-            {...filter('label_id')}
-            options={labelOptions}
-          />
-          <FilterPill
-            label={t('filters.status')}
-            value={search.status}
-            onChange={(v) =>
-              set({
-                status: v === 'success' || v === 'error' ? v : undefined,
-              })
+        <FilterBar
+          placeholder={t('search')}
+          search={search}
+          onChange={(patch) => set(patch as Partial<LogSearch>)}
+          fields={[
+            // The most used first: three always show.
+            {
+              key: 'status',
+              label: t('filters.status'),
+              icon: StatusIcon,
+              multiple: false,
+              options: statusOptions.map((o) => ({
+                ...o,
+                tone: o.value === 'success' ? 'brand' : 'error',
+              })),
+            },
+            {
+              key: 'team_id',
+              label: t('filters.team'),
+              icon: TeamsIcon,
+              options: teamOptions,
+              exclude: true,
+            },
+            {
+              key: 'model',
+              label: t('filters.model'),
+              icon: ModelsIcon,
+              options: modelOptions,
+              exclude: true,
+            },
+            {
+              key: 'key_id',
+              label: t('filters.key'),
+              icon: KeysIcon,
+              options: keyOptions,
+              exclude: true,
+            },
+            {
+              key: 'model_id',
+              label: t('filters.deployment'),
+              icon: ModelsIcon,
+              options: deploymentOptions,
+              exclude: true,
+            },
+            {
+              key: 'label_id',
+              label: t('filters.label'),
+              icon: LabelsIcon,
+              options: labelOptions,
+              exclude: true,
+            },
+            {
+              key: 'end_user',
+              label: t('filters.endUser'),
+              icon: PeopleIcon,
+              exclude: true,
+            },
+            {
+              key: 'tag',
+              label: t('filters.tag'),
+              icon: HashIcon,
+              exclude: true,
+            },
+            {
+              key: 'text',
+              label: t('filters.conversation'),
+              icon: PlaygroundIcon,
+              multiple: false,
+            },
+          ]}
+        >
+          <PeriodMenu
+            label={t('filters.window')}
+            value={search.from ? undefined : search.window}
+            options={LOG_WINDOWS.map((value) => ({
+              value,
+              label: windowLabels[value],
+            }))}
+            onSelect={(window) =>
+              set({ window, from: undefined, to: undefined })
             }
-            options={statusOptions}
+            custom={{
+              type: 'instants',
+              shown,
+              onApply: ({ since: from, until: to }) => set({ from, to }),
+            }}
           />
-          <TextFilter label={t('filters.endUser')} {...filter('end_user')} />
-          <TextFilter label={t('filters.tag')} {...filter('tag')} />
-          {filtered && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() =>
-                set({
-                  q: undefined,
-                  text: undefined,
-                  status: undefined,
-                  ...Object.assign(
-                    {},
-                    ...LOG_FILTERS.map((name) =>
-                      filterParams(name, { values: [], exclude: false }),
-                    ),
-                  ),
-                })
-              }
-            >
-              {tTable('clearFilters')}
-            </Button>
-          )}
-        </div>
+        </FilterBar>
         <LogsTable
           page={page}
           params={search}

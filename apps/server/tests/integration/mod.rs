@@ -13,6 +13,7 @@ mod models_test;
 mod oauth_test;
 mod parallel_test;
 mod people_test;
+mod performance_test;
 mod playground_test;
 mod proxy_test;
 mod report_test;

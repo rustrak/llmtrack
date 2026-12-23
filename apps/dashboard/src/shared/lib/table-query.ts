@@ -70,9 +70,13 @@ export function toListPatch(
 export function barFilters(
   keys: readonly string[],
   search: object,
+  /** The keys that take any text: the bar shows them only as a string. */
+  texts: readonly string[] = [],
 ): DataTableQuery['filters'] {
   const params = search as Record<string, unknown>;
-  return keys.flatMap((key) => {
+  return keys.flatMap((key): DataTableQuery['filters'] => {
+    if (texts.includes(key))
+      return params[key] ? [{ id: key, value: String(params[key]) }] : [];
     const values = parseList(params[key]);
     return values.length > 0 ? [{ id: key, value: values }] : [];
   });
@@ -82,16 +86,54 @@ export function barFilters(
 export function barPatch(
   keys: readonly string[],
   next: { filters: DataTableQuery['filters']; search: string },
+  /** The keys whose value is one text: its commas are not separators. */
+  sentences: readonly string[] = [],
+  /** The search it changes. */
+  before: object = {},
 ): Record<string, ListParam | undefined> {
+  const was = before as Before;
   const patch: Record<string, ListParam | undefined> = {
     q: next.search.trim() || undefined,
     page: undefined,
   };
   for (const key of keys) {
     const value = next.filters.find((f) => f.id === key)?.value;
-    patch[key] = listParam(
-      Array.isArray(value) ? value.map(String) : value ? [String(value)] : [],
-    );
+    const values = Array.isArray(value)
+      ? value.map(String)
+      : value
+        ? [String(value)]
+        : [];
+    patch[key] = sentences.includes(key) ? values.at(-1) : listParam(values);
   }
+  joinSentences(patch, sentences, was);
+  dropTwins(patch, keys, was);
   return patch;
+}
+
+type Patch = Record<string, ListParam | undefined>;
+type Before = Record<string, unknown>;
+
+/** `text:hello world`: without quotes the bar reads the rest as a search. */
+function joinSentences(
+  patch: Patch,
+  sentences: readonly string[],
+  was: Before,
+) {
+  const typed = String(patch.q ?? '');
+  const q = typeof was.q === 'string' && typed.startsWith(was.q) ? was.q : '';
+  const rest = typed.slice(q.length).trim();
+  const key = sentences.find((k) => patch[k] && patch[k] !== was[k]);
+  if (!key || !rest) return;
+  patch[key] = `${patch[key]} ${rest}`;
+  patch.q = q || undefined;
+}
+
+/** A filter keeps or leaves out, not both: the one just asked for stands. */
+function dropTwins(patch: Patch, keys: readonly string[], was: Before) {
+  for (const key of keys) {
+    const twin = `exclude_${key}`;
+    if (!patch[key] || !patch[twin]) continue;
+    const old = listParam(parseList(was[twin]));
+    patch[patch[twin] === old ? twin : key] = undefined;
+  }
 }

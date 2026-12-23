@@ -141,6 +141,9 @@ export function formatsFor(timeZone: string) {
         hour: '2-digit',
         minute: '2-digit',
       },
+      /** A chart tick within one day, by the minute or by the second. */
+      axisMinute: { hour: '2-digit', minute: '2-digit' },
+      axisSecond: { hour: '2-digit', minute: '2-digit', second: '2-digit' },
     },
     number: {
       /** `12403` -> "12.4K" in English, "1.2万" in Chinese. */

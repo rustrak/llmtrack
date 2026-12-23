@@ -18,8 +18,8 @@ import { translator } from '@/shared/i18n/intl';
 import { readableMessage } from '@/shared/lib/form-errors';
 import { type ListParams, parseListParams } from '@/shared/lib/list-params';
 import { ConfirmDialog } from '@/shared/ui/components/confirm-dialog';
+import { FilterBar } from '@/shared/ui/components/filter-bar';
 import { LabelBadge } from '@/shared/ui/components/label-badge';
-import { ListQueryBar } from '@/shared/ui/components/list-filters';
 import { Page } from '@/shared/ui/components/page';
 import { useCurrentUser } from '@/shared/ui/hooks/use-current-user';
 import { useListTable } from '@/shared/ui/hooks/use-list-table';
@@ -163,15 +163,12 @@ function LabelsPage() {
       }
     >
       <div className="flex min-h-0 flex-1 flex-col gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <ListQueryBar
-            className="min-w-0 flex-1 sm:max-w-md max-sm:basis-full"
-            placeholder={t('search')}
-            search={search}
-            onChange={(patch) => set(patch as ListParams)}
-            fields={[]}
-          />
-        </div>
+        <FilterBar
+          placeholder={t('search')}
+          search={search}
+          onChange={(patch) => set(patch as ListParams)}
+          fields={[]}
+        />
         <DataTable
           table={table}
           className="min-h-0 flex-1"

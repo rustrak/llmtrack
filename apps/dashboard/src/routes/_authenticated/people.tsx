@@ -23,7 +23,7 @@ import { translator } from '@/shared/i18n/intl';
 import { readableMessage } from '@/shared/lib/form-errors';
 import { MAX_PAGE_SIZE, parseListParams } from '@/shared/lib/list-params';
 import { ConfirmDialog } from '@/shared/ui/components/confirm-dialog';
-import { FilterPill, ListQueryBar } from '@/shared/ui/components/list-filters';
+import { FilterBar } from '@/shared/ui/components/filter-bar';
 import { Page } from '@/shared/ui/components/page';
 import { useCurrentUser } from '@/shared/ui/hooks/use-current-user';
 import { useListTable } from '@/shared/ui/hooks/use-list-table';
@@ -217,39 +217,20 @@ function PeoplePage() {
       }
     >
       <div className="flex min-h-0 flex-1 flex-col gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <ListQueryBar
-            className="min-w-0 flex-1 sm:max-w-md max-sm:basis-full"
-            placeholder={t('search')}
-            search={search}
-            onChange={(patch) => set(patch as PeopleListParams)}
-            fields={[
-              {
-                key: 'team_id',
-                label: t('table.team'),
-                icon: TeamsIcon,
-                variant: 'options',
-                multiple: false,
-                options: teamOptions,
-              },
-            ]}
-          />
-          <FilterPill
-            label={t('table.team')}
-            value={search.team_id ? String(search.team_id) : undefined}
-            onChange={(v) => set({ team_id: v ? Number(v) : undefined })}
-            options={teamOptions}
-          />
-          {filtered && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => set({ q: undefined, team_id: undefined })}
-            >
-              {tTable('clearFilters')}
-            </Button>
-          )}
-        </div>
+        <FilterBar
+          placeholder={t('search')}
+          search={search}
+          onChange={(patch) => set(patch as PeopleListParams)}
+          fields={[
+            {
+              key: 'team_id',
+              label: t('table.team'),
+              icon: TeamsIcon,
+              multiple: false,
+              options: teamOptions,
+            },
+          ]}
+        />
         <DataTable
           table={table}
           className="min-h-0 flex-1"
