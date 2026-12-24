@@ -29,6 +29,7 @@ src/
     ├── messages.rs    Anthropic Messages → chat completions, for /v1/messages on other models
     ├── responses.rs   Responses API → chat completions, for providers without /responses
     ├── router.rs      the router: deployments, retries, cooldowns, fallbacks
+    ├── prefix.rs      the prefix cache: hash-table, LRU, content fingerprint
     ├── pricing.rs     rates and the cost formula (cache, reasoning, long-context tier, per unit)
     ├── catalog.rs     the price list parsed into rates and model facts
     ├── providers.rs   provider list (wire format, default base URL, stream usage support)
@@ -68,6 +69,18 @@ Several models may share a public name: each row is a deployment, picked by
 - Settings live in `settings.router_settings` (JSON),
   `GET/PUT /api/router-settings`. Model access is by name, so ticking any
   deployment of a name allows all of it.
+
+### Prefix routing
+
+`router_settings.prefix` (off by default) sends a request to the deployment
+that already holds its token prefix instead of the weighted path:
+
+- `enabled` + `max_cached_blocks` turn it on and bound the cache.
+- `per_key` isolates matching by access key: on, a key only matches prefixes
+  its own requests cached; off, the cache is shared across keys.
+- The lookup is `gateway/prefix.rs` (`match_prefix[_with_seed]`), applied in
+  `gateway/router.rs` (`prefix_route`); a miss falls back to the weighted
+  path unchanged.
 
 ## Management API
 

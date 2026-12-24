@@ -15,7 +15,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::{Gateway, KeyContext, Route};
+use super::{prefix, Gateway, KeyContext, Route};
 use crate::error::{AppError, AppResult};
 
 /// `[{"gpt-4o": ["claude-sonnet", "gpt-4o-mini"]}, {"*": ["gpt-4o-mini"]}]`:
@@ -34,6 +34,8 @@ pub struct RouterSettings {
     pub fallbacks: FallbackList,
     pub context_window_fallbacks: FallbackList,
     pub content_policy_fallbacks: FallbackList,
+    /// The prefix-cache policy; absent means disabled.
+    pub prefix: Option<crate::config::PrefixPolicy>,
 }
 
 impl Default for RouterSettings {
@@ -45,6 +47,7 @@ impl Default for RouterSettings {
             fallbacks: Vec::new(),
             context_window_fallbacks: Vec::new(),
             content_policy_fallbacks: Vec::new(),
+            prefix: None,
         }
     }
 }
@@ -274,6 +277,203 @@ where
     Err(error)
 }
 
+/// The prefix-aware pre-step: on a cached deployment hit, route there
+/// directly; on a miss, fall back to the weighted path unchanged. `tokens` is
+/// the request's token prefix.
+pub async fn run_with_prefix<F, Fut>(
+    gateway: &Gateway,
+    key: &KeyContext,
+    model: &str,
+    mut attempt: F,
+    tokens: &[u32],
+) -> AppResult<HttpResponse>
+where
+    F: FnMut(Arc<Route>) -> Fut,
+    Fut: Future<Output = AppResult<HttpResponse>>,
+{
+    if let Some(route) = prefix_route(gateway, key, model, tokens).await {
+        return attempt(route.clone())
+            .await
+            .map(|r| tagged(r, &route, 0, 0));
+    }
+    run(gateway, key, model, attempt).await
+}
+
+/// Matches `tokens` against the gateway's prefix cache; `Some` only when the
+/// policy is enabled and a cached deployment of `model` answers the prefix.
+/// With `per_key` on, the lookup is keyed by the access key so one key never
+/// matches another's prefixes; with it off, the cache is shared across keys.
+async fn prefix_route(
+    gateway: &Gateway,
+    key: &KeyContext,
+    model: &str,
+    tokens: &[u32],
+) -> Option<Arc<Route>> {
+    let table = gateway.routes().await.ok()?;
+    let policy = table.settings.prefix.as_ref()?;
+    if !policy.enabled || policy.max_cached_blocks == 0 {
+        return None;
+    }
+    let mut cache = gateway.prefix_cache().lock().expect("poisoned");
+    cache.set_config(prefix::PrefixCacheConfig {
+        enabled: policy.enabled,
+        max_cached_blocks: policy.max_cached_blocks,
+    });
+    let matched = if policy.per_key {
+        cache.match_prefix_with_seed(tokens, Some(key.key_id as u64), Some(0))
+    } else {
+        cache.match_prefix(tokens)
+    };
+    let last_hash = matched.last_hash?;
+    let blocks = cache.blocks_for_match(last_hash);
+    table
+        .groups
+        .get(model)?
+        .iter()
+        .find(|r| blocks.contains(&(r.id as usize)))
+        .cloned()
+}
+
+/// The request's token prefix: the prompt content, byte for byte. The gateway
+/// has no tokenizer; the cache's matching is content-deterministic (hash plus
+/// content fingerprint), so any stable content-to-token map is equivalent.
+pub fn prefix_tokens(body: &serde_json::Value) -> Vec<u32> {
+    fn text(value: &serde_json::Value) -> String {
+        match value {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Array(items) => items.iter().map(text).collect::<Vec<_>>().join(""),
+            serde_json::Value::Object(map) => map.values().map(text).collect::<Vec<_>>().join(""),
+            other => other.to_string(),
+        }
+    }
+    let content = match body {
+        serde_json::Value::Object(map) => {
+            if let Some(messages) = map.get("messages") {
+                text(messages)
+            } else {
+                map.get("prompt")
+                    .or_else(|| map.get("input"))
+                    .map(text)
+                    .unwrap_or_else(|| text(body))
+            }
+        }
+        _ => text(body),
+    };
+    content.into_bytes().into_iter().map(|b| b as u32).collect()
+}
+
+/// The single source of the prefix log line: emitted on every insertion and
+/// every match/dispatch, with the same fields. No caller re-implements it.
+#[allow(clippy::too_many_arguments)]
+fn log_prefix_event(
+    model: &str,
+    deployment_id: i64,
+    api_base: &str,
+    key_id: i64,
+    seed: Option<u64>,
+    block_hash: u64,
+    fingerprint: u64,
+    outcome: &str,
+) {
+    log::info!(
+        "prefix {outcome}: model={model} deployment={deployment_id} api_base={api_base} key={key_id} seed={seed:?} block_hash={block_hash} fingerprint={fingerprint}"
+    );
+}
+
+/// The lookup half of the prefix route, exposed to the request path: on a
+/// cached hit, `Some((route, matched blocks))`. The matched blocks are the
+/// `cached_tokens` delta the usage event carries.
+pub async fn prefix_lookup(
+    gateway: &Gateway,
+    key: &KeyContext,
+    model: &str,
+    tokens: &[u32],
+) -> Option<(Arc<Route>, i64)> {
+    let table = gateway.routes().await.ok()?;
+    let policy = table.settings.prefix.as_ref()?;
+    if !policy.enabled || policy.max_cached_blocks == 0 {
+        return None;
+    }
+    let mut cache = gateway.prefix_cache().lock().expect("poisoned");
+    cache.set_config(prefix::PrefixCacheConfig {
+        enabled: policy.enabled,
+        max_cached_blocks: policy.max_cached_blocks,
+    });
+    let seed = policy.per_key.then_some(key.key_id as u64);
+    let matched = if policy.per_key {
+        cache.match_prefix_with_seed(tokens, seed, Some(0))
+    } else {
+        cache.match_prefix(tokens)
+    };
+    let last_hash = matched.last_hash?;
+    let blocks = cache.blocks_for_match(last_hash);
+    let route = table
+        .groups
+        .get(model)?
+        .iter()
+        .find(|r| blocks.contains(&(r.id as usize)))
+        .cloned()?;
+    if let Some((hash, fingerprint)) = cache.final_block_identity(tokens, seed, Some(0)) {
+        drop(cache);
+        log_prefix_event(
+            model,
+            route.id,
+            &route.api_base,
+            key.key_id,
+            seed,
+            hash,
+            fingerprint,
+            "match",
+        );
+    }
+    Some((route, matched.matched_blocks as i64))
+}
+
+/// The store half of the prefix route, on a miss: insert the request's prefix
+/// bound to the deployment that answered, bounded by the policy (the cache
+/// evicts on overflow), and log the insertion.
+pub async fn prefix_store(gateway: &Gateway, key: &KeyContext, route_id: i64, tokens: &[u32]) {
+    let table = match gateway.routes().await {
+        Ok(table) => table,
+        Err(_) => return,
+    };
+    let policy = match table.settings.prefix.as_ref() {
+        Some(policy) if policy.enabled && policy.max_cached_blocks > 0 => policy,
+        _ => return,
+    };
+    let (model, api_base) = table
+        .groups
+        .values()
+        .flatten()
+        .find(|r| r.id == route_id)
+        .map(|r| (r.name.clone(), r.api_base.clone()))
+        .unwrap_or_default();
+    let mut cache = gateway.prefix_cache().lock().expect("poisoned");
+    cache.set_config(prefix::PrefixCacheConfig {
+        enabled: policy.enabled,
+        max_cached_blocks: policy.max_cached_blocks,
+    });
+    let seed = policy.per_key.then_some(key.key_id as u64);
+    let _update = if policy.per_key {
+        cache.insert_prefix_with_seed(tokens, &[route_id as usize], seed, Some(0))
+    } else {
+        cache.insert_prefix(tokens, &[route_id as usize])
+    };
+    if let Some((hash, fingerprint)) = cache.final_block_identity(tokens, seed, Some(0)) {
+        drop(cache);
+        log_prefix_event(
+            &model,
+            route_id,
+            &api_base,
+            key.key_id,
+            seed,
+            hash,
+            fingerprint,
+            "insert",
+        );
+    }
+}
+
 /// One model name, with its retries.
 async fn try_group<F, Fut>(
     gateway: &Gateway,
@@ -424,5 +624,20 @@ mod tests {
         assert_eq!(partial.num_retries, 0);
         assert_eq!(partial.cooldown_time, 5);
         assert!(serde_json::from_str::<RouterSettings>(r#"{"retries": 1}"#).is_err());
+    }
+
+    #[test]
+    fn the_prefix_policy_is_opt_in_and_does_not_change_the_weighted_path() {
+        let default: RouterSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(default.prefix, None);
+        assert!(serde_json::from_str::<RouterSettings>(r#"{"prefix": {"size": 4}}"#).is_err());
+        let enabled: RouterSettings =
+            serde_json::from_str(r#"{"prefix": {"enabled": true, "max_cached_blocks": 8}}"#)
+                .unwrap();
+        assert!(enabled.prefix.as_ref().unwrap().enabled);
+        // Enabling the policy leaves `pick` and the retry chain untouched.
+        assert_eq!(enabled.num_retries, 2);
+        assert_eq!(enabled.cooldown_time, 5);
+        assert!(enabled.fallbacks.is_empty());
     }
 }

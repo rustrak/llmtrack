@@ -159,6 +159,7 @@ fn caller(
         end_user,
         tags,
         slot,
+        prefix_cached: std::sync::atomic::AtomicI64::new(0),
     })
 }
 
@@ -188,10 +189,25 @@ async fn json_endpoint(
 ) -> AppResult<HttpResponse> {
     let (caller, model, body) = admit(&state, &req, &body).await?;
     let gateway = &state.gateway;
-    router::run(gateway, &caller.key, &model, |route| {
+    let tokens = router::prefix_tokens(&Value::Object(body.clone()));
+    if let Some((route, cached)) =
+        router::prefix_lookup(gateway, &caller.key, &model, &tokens).await
+    {
+        caller
+            .prefix_cached
+            .store(cached, std::sync::atomic::Ordering::Relaxed);
+        return forward::openai_json(gateway, caller, route, endpoint, body.clone()).await;
+    }
+    let mut answered: Option<i64> = None;
+    let response = router::run(gateway, &caller.key, &model, |route| {
+        answered = Some(route.id);
         forward::openai_json(gateway, caller.clone(), route, endpoint, body.clone())
     })
-    .await
+    .await?;
+    if let Some(id) = answered {
+        router::prefix_store(gateway, &caller.key, id, &tokens).await;
+    }
+    Ok(response)
 }
 
 fn anthropic_headers(req: &HttpRequest) -> AnthropicHeaders {
@@ -215,7 +231,18 @@ async fn messages(
     let (caller, model, body) = admit(&state, &req, &body).await?;
     let gateway = &state.gateway;
     let headers = anthropic_headers(&req);
-    router::run(gateway, &caller.key, &model, |route| {
+    let tokens = router::prefix_tokens(&Value::Object(body.clone()));
+    if let Some((route, cached)) =
+        router::prefix_lookup(gateway, &caller.key, &model, &tokens).await
+    {
+        caller
+            .prefix_cached
+            .store(cached, std::sync::atomic::Ordering::Relaxed);
+        return forward::messages(gateway, caller, route, body.clone(), headers.clone()).await;
+    }
+    let mut answered: Option<i64> = None;
+    let response = router::run(gateway, &caller.key, &model, |route| {
+        answered = Some(route.id);
         forward::messages(
             gateway,
             caller.clone(),
@@ -224,7 +251,11 @@ async fn messages(
             headers.clone(),
         )
     })
-    .await
+    .await?;
+    if let Some(id) = answered {
+        router::prefix_store(gateway, &caller.key, id, &tokens).await;
+    }
+    Ok(response)
 }
 
 async fn count_tokens(

@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Button, CloseIcon, Input, NewIcon, Tooltip } from '@rustrak/ui';
+import { Button, CloseIcon, Input, NewIcon, Switch, Tooltip } from '@rustrak/ui';
 import { useRouter } from '@tanstack/react-router';
 import {
   type Control,
@@ -105,6 +105,70 @@ export function RouterSettingsForm({
             names={names}
           />
         ))}
+        <SettingSection title={t('router.prefix.title')} description={t('router.prefix.hint')}>
+          <FormField
+            control={form.control}
+            name="prefix.enabled"
+            render={({ field }) => (
+              <SettingRow
+                title={t('router.prefix.enabled')}
+                description={t('router.prefix.enabledHint')}
+              >
+                <FormItem>
+                  <FormControl>
+                    <Switch
+                      aria-label={t('router.prefix.enabled')}
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                    />
+                  </FormControl>
+                </FormItem>
+              </SettingRow>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="prefix.max_cached_blocks"
+            render={({ field }) => (
+              <SettingRow
+                title={t('router.prefix.max_cached_blocks')}
+                description={t('router.prefix.max_cached_blocksHint')}
+              >
+                <FormItem>
+                  <FormControl>
+                    <Input
+                      inputMode="numeric"
+                      className="font-mono tabular-nums"
+                      aria-label={t('router.prefix.max_cached_blocks')}
+                      {...field}
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              </SettingRow>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="prefix.per_key"
+            render={({ field }) => (
+              <SettingRow
+                title={t('router.prefix.perKey')}
+                description={t('router.prefix.perKeyHint')}
+              >
+                <FormItem>
+                  <FormControl>
+                    <Switch
+                      aria-label={t('router.prefix.perKey')}
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                    />
+                  </FormControl>
+                </FormItem>
+              </SettingRow>
+            )}
+          />
+        </SettingSection>
         <div className="mt-4 flex items-center justify-end gap-3">
           <FormRootError />
           <Button

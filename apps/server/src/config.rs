@@ -13,6 +13,19 @@ pub enum ConfigError {
     BadMasterKey,
 }
 
+/// The prefix-cache policy: a field of the router settings (`router_settings`).
+/// Disabled by default; enabling it never changes the weighted path's output.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PrefixPolicy {
+    pub enabled: bool,
+    pub max_cached_blocks: usize,
+    /// When true, prefix matching is isolated per access key: a key only
+    /// matches prefixes its own requests cached. When false, the cache is
+    /// shared across keys.
+    pub per_key: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// `None` listens on every interface, IPv6 and IPv4.
@@ -190,5 +203,18 @@ mod tests {
         let a = config(&[("SECRET_KEY", &secret)]).unwrap().master_key();
         let b = config(&[("SECRET_KEY", &secret)]).unwrap().master_key();
         assert_eq!(a.master(), b.master());
+    }
+
+    #[test]
+    fn the_prefix_policy_defaults_to_disabled_and_rejects_malformed_input() {
+        let default: PrefixPolicy = serde_json::from_str("{}").unwrap();
+        assert!(!default.enabled);
+        assert_eq!(default.max_cached_blocks, 0);
+        assert!(serde_json::from_str::<PrefixPolicy>(r#"{"enabled": "yes"}"#).is_err());
+        assert!(serde_json::from_str::<PrefixPolicy>(r#"{"block_size": 4}"#).is_err());
+        let enabled: PrefixPolicy =
+            serde_json::from_str(r#"{"enabled": true, "max_cached_blocks": 8}"#).unwrap();
+        assert!(enabled.enabled);
+        assert_eq!(enabled.max_cached_blocks, 8);
     }
 }
