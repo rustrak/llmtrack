@@ -40,6 +40,7 @@ describe('router form', () => {
     fallbacks: [{ a: ['b'] }],
     context_window_fallbacks: [],
     content_policy_fallbacks: [],
+    conversation_affinity: false,
   };
 
   it('edits numbers as text and sends them back as numbers', () => {
@@ -48,5 +49,16 @@ describe('router form', () => {
     expect(
       toRouterPayload({ ...values, num_retries: '0', cooldown_time: '30' }),
     ).toEqual({ ...settings, num_retries: 0, cooldown_time: 30 });
+  });
+
+  it('keeps conversation affinity as it is and as it is switched', () => {
+    const on = { ...settings, conversation_affinity: true };
+    expect(toRouterPayload(routerDefaults(on))).toEqual(on);
+    expect(
+      toRouterPayload({
+        ...routerDefaults(settings),
+        conversation_affinity: true,
+      }),
+    ).toEqual(on);
   });
 });

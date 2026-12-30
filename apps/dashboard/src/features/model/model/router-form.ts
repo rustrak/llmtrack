@@ -47,6 +47,7 @@ export function routerFormSchema(t: Translate) {
     fallbacks: rows,
     context_window_fallbacks: rows,
     content_policy_fallbacks: rows,
+    conversation_affinity: z.boolean(),
   });
 }
 export type RouterFormValues = z.infer<ReturnType<typeof routerFormSchema>>;
@@ -59,6 +60,7 @@ export function routerDefaults(settings: RouterSettings): RouterFormValues {
     fallbacks: toFallbackRows(settings.fallbacks),
     context_window_fallbacks: toFallbackRows(settings.context_window_fallbacks),
     content_policy_fallbacks: toFallbackRows(settings.content_policy_fallbacks),
+    conversation_affinity: settings.conversation_affinity,
   };
 }
 
@@ -70,5 +72,6 @@ export function toRouterPayload(values: RouterFormValues): RouterSettings {
     fallbacks: fromFallbackRows(values.fallbacks),
     context_window_fallbacks: fromFallbackRows(values.context_window_fallbacks),
     content_policy_fallbacks: fromFallbackRows(values.content_policy_fallbacks),
+    conversation_affinity: values.conversation_affinity,
   };
 }

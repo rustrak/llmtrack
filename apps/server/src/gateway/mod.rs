@@ -5,6 +5,7 @@
 //! spend is counted in memory as requests finish, and usage reaches the
 //! database in batches off the request path ([`usage`]).
 
+pub mod affinity;
 pub mod anthropic;
 pub mod capture;
 pub mod catalog;
@@ -182,6 +183,8 @@ pub struct Caller {
     pub key: Arc<KeyContext>,
     pub end_user: Option<String>,
     pub tags: Vec<String>,
+    /// The client's id for the conversation, if it sent one.
+    pub session: Option<String>,
     /// Held for as long as the request runs.
     pub slot: Slot,
 }
@@ -378,6 +381,9 @@ pub struct Gateway {
     key_windows: Mutex<HashMap<i64, Arc<Window>>>,
     team_windows: Mutex<HashMap<i64, Arc<Window>>>,
     health: router::HealthMap,
+    /// Kept across invalidations, like health: saving a model must not
+    /// scatter every conversation.
+    pins: Arc<Mutex<affinity::Pins>>,
     catalog: RwLock<Arc<Catalog>>,
 }
 
@@ -428,6 +434,7 @@ impl Gateway {
             key_windows: Mutex::default(),
             team_windows: Mutex::default(),
             health: Mutex::default(),
+            pins: Arc::default(),
             catalog: RwLock::new(Catalog::builtin()),
         }
     }

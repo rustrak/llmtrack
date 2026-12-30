@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Button, CloseIcon, Input, NewIcon, Tooltip } from '@rustrak/ui';
+import { Button, CloseIcon, Input, NewIcon, Switch, Tooltip } from '@rustrak/ui';
 import { useRouter } from '@tanstack/react-router';
 import {
   type Control,
@@ -35,7 +35,8 @@ const ANY = '*';
 
 /**
  * The router settings: how often a failed request is retried, when a
- * deployment sits out, and which models take over when one cannot answer.
+ * deployment sits out, whether conversations stay on one, and which models
+ * take over when one cannot answer.
  */
 export function RouterSettingsForm({
   settings,
@@ -96,6 +97,24 @@ export function RouterSettingsForm({
           {number('num_retries')}
           {number('allowed_fails')}
           {number('cooldown_time')}
+        </SettingSection>
+        <SettingSection title={t('router.conversations')}>
+          <FormField
+            control={form.control}
+            name="conversation_affinity"
+            render={({ field }) => (
+              <SettingRow
+                title={t('router.conversation_affinity')}
+                description={t('router.conversation_affinityHint')}
+              >
+                <Switch
+                  aria-label={t('router.conversation_affinity')}
+                  checked={field.value}
+                  onCheckedChange={field.onChange}
+                />
+              </SettingRow>
+            )}
+          />
         </SettingSection>
         {FALLBACK_KINDS.map((kind) => (
           <FallbackEditor

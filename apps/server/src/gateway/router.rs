@@ -5,6 +5,10 @@
 //! Defaults: two retries, a deployment cools down for five
 //! seconds after a 429/401/402/403/404/408 or more than three failures in a
 //! minute, and a group with a single deployment never cools down.
+//!
+//! With `conversation_affinity`, a conversation's next turn tries the
+//! deployment that answered the last one first (see `affinity`). A stored
+//! response is always continued where it was made.
 
 use actix_web::http::header::{HeaderName, HeaderValue};
 use actix_web::HttpResponse;
@@ -15,6 +19,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::affinity::{self, Conversation, Trail};
 use super::{Gateway, KeyContext, Route};
 use crate::error::{AppError, AppResult};
 
@@ -34,6 +39,8 @@ pub struct RouterSettings {
     pub fallbacks: FallbackList,
     pub context_window_fallbacks: FallbackList,
     pub content_policy_fallbacks: FallbackList,
+    /// Keep each conversation on the deployment that answered it last.
+    pub conversation_affinity: bool,
 }
 
 impl Default for RouterSettings {
@@ -45,6 +52,7 @@ impl Default for RouterSettings {
             fallbacks: Vec::new(),
             context_window_fallbacks: Vec::new(),
             content_policy_fallbacks: Vec::new(),
+            conversation_affinity: false,
         }
     }
 }
@@ -187,8 +195,27 @@ impl Gateway {
 
 /// Picks a deployment by simple shuffle: by weight when any
 /// has one, evenly otherwise.
-fn pick(candidates: &[Arc<Route>]) -> Arc<Route> {
+///
+/// `pinned` wins if the shuffle could pick it: a deployment set to weight 0
+/// lets go of its conversations. A `session` picks for itself, always the same.
+fn pick(candidates: &[Arc<Route>], pinned: Option<i64>, session: Option<u64>) -> Arc<Route> {
     let total: i64 = candidates.iter().filter_map(|r| r.weight).sum();
+    let weight = |r: &Route| if total > 0 { r.weight.unwrap_or(0) } else { 1 };
+    if let Some(route) = candidates
+        .iter()
+        .find(|r| Some(r.id) == pinned && weight(r) > 0)
+    {
+        return route.clone();
+    }
+    if let Some(session) = session {
+        let score = |r: &Route| affinity::score(session, r.id, weight(r));
+        if let Some(route) = candidates
+            .iter()
+            .max_by(|a, b| score(a).total_cmp(&score(b)))
+        {
+            return route.clone();
+        }
+    }
     let mut rng = rand::rng();
     if total > 0 {
         let mut ticket = rng.random_range(0..total);
@@ -217,10 +244,12 @@ fn no_deployments(model: &str, settings: &RouterSettings) -> AppError {
 
 /// Sends a request for `model` through the router. `attempt` makes one call
 /// to one deployment; it is called again for every retry and fallback.
+/// `conversation` is `None` for requests that are not part of one.
 pub async fn run<F, Fut>(
     gateway: &Gateway,
     key: &KeyContext,
     model: &str,
+    conversation: Option<Conversation<'_>>,
     mut attempt: F,
 ) -> AppResult<HttpResponse>
 where
@@ -229,12 +258,16 @@ where
 {
     let table = gateway.routes().await?;
     let settings = &table.settings;
+    let trail = conversation
+        .map(|c| c.trail(key.key_id, settings.conversation_affinity))
+        .unwrap_or_default();
     let mut retries = 0;
     let (error, failure) = match try_group(
         gateway,
         &table.groups,
         model,
         settings,
+        &trail,
         &mut attempt,
         &mut retries,
     )
@@ -262,6 +295,7 @@ where
             &table.groups,
             group,
             settings,
+            &trail,
             &mut attempt,
             &mut retries,
         )
@@ -280,6 +314,7 @@ async fn try_group<F, Fut>(
     groups: &HashMap<String, Vec<Arc<Route>>>,
     model: &str,
     settings: &RouterSettings,
+    trail: &Trail,
     attempt: &mut F,
     retries: &mut u32,
 ) -> Result<(HttpResponse, Arc<Route>), (AppError, Failure)>
@@ -289,6 +324,12 @@ where
 {
     let deployments = groups.get(model).map(Vec::as_slice).unwrap_or_default();
     let alone = deployments.len() <= 1;
+    let mut pinned = None;
+    if !alone && !trail.before.is_empty() {
+        let mut pins = gateway.pins.lock().expect("poisoned");
+        let now = Instant::now();
+        pinned = trail.before.iter().find_map(|t| pins.get(*t, model, now));
+    }
     let mut tried = HashSet::new();
     let mut last = None;
     for n in 0..=u32::try_from(settings.num_retries).unwrap_or(0) {
@@ -307,7 +348,11 @@ where
             .filter(|r| !tried.contains(&r.id))
             .cloned()
             .collect();
-        let route = pick(if fresh.is_empty() { &healthy } else { &fresh });
+        let route = pick(
+            if fresh.is_empty() { &healthy } else { &fresh },
+            pinned.take(),
+            trail.session,
+        );
         if n > 0 {
             *retries += 1;
             if fresh.is_empty() {
@@ -315,7 +360,13 @@ where
             }
         }
         match attempt(route.clone()).await {
-            Ok(response) => return Ok((response, route)),
+            Ok(response) => {
+                if let Some(turn) = trail.now.filter(|_| !alone) {
+                    let mut pins = gateway.pins.lock().expect("poisoned");
+                    pins.set(turn, model, route.id, Instant::now());
+                }
+                return Ok((response, route));
+            }
             Err(error) => {
                 let failure = Failure::of(&error);
                 gateway.failed(route.id, failure, alone, settings);

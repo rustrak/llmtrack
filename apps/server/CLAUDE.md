@@ -29,6 +29,7 @@ src/
     ├── messages.rs    Anthropic Messages → chat completions, for /v1/messages on other models
     ├── responses.rs   Responses API → chat completions, for providers without /responses
     ├── router.rs      the router: deployments, retries, cooldowns, fallbacks
+    ├── affinity.rs    which deployment each conversation is on
     ├── pricing.rs     rates and the cost formula (cache, reasoning, long-context tier, per unit)
     ├── catalog.rs     the price list parsed into rates and model facts
     ├── providers.rs   provider list (wire format, default base URL, stream usage support)
@@ -72,6 +73,19 @@ Several models may share a public name: each row is a deployment, picked by
   the name that answered. Responses carry `x-litellm-model-id`,
   `x-litellm-model-group`, `x-litellm-attempted-retries`,
   `x-litellm-attempted-fallbacks`.
+- `conversation_affinity` (off by default) tries the deployment that answered
+  a conversation's last turn first (`gateway/affinity.rs`). It only prefers:
+  one that is cooling down, was tried already or has weight 0 next to weighted
+  ones is not used, and whichever answers takes the conversation. Per key and
+  model name, a request continues the session it names
+  (`x-litellm-session-id`, `x-claude-code-session-id`, `x-session-id`,
+  `session-id`, `litellm_metadata.session_id`, `metadata.session_id`) or else
+  the latest answered request whose messages it starts with. Chat,
+  completions, responses and messages only. Turns are kept in memory for an
+  hour or two; a session nobody remembers picks by hash, so every replica
+  sends it to the same deployment.
+- `previous_response_id` goes to the deployment that made the response, with
+  or without the setting: nobody else has it.
 - Settings live in `settings.router_settings` (JSON),
   `GET/PUT /api/router-settings`. Model access is by name, so ticking any
   deployment of a name allows all of it.

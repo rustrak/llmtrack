@@ -13,11 +13,12 @@ use futures_util::stream::BoxStream;
 use futures_util::{Stream, StreamExt};
 use serde_json::{json, Map, Value};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Instant;
 use tokio::sync::mpsc;
 
+use super::affinity::{self, Pins};
 use super::anthropic::{self, ModelFacts};
 use super::capture::{self, Transcript};
 use super::messages;
@@ -48,6 +49,17 @@ pub enum Endpoint {
 }
 
 impl Endpoint {
+    /// Whether a request is a turn of a conversation, sent whole each time.
+    pub fn converses(self) -> bool {
+        matches!(
+            self,
+            Endpoint::ChatCompletions
+                | Endpoint::Completions
+                | Endpoint::Responses
+                | Endpoint::Messages
+        )
+    }
+
     /// The path under the provider's base URL, and the name logs use.
     pub fn path(self) -> &'static str {
         match self {
@@ -92,6 +104,7 @@ pub struct Meter {
     ttft_ms: Option<i64>,
     /// Only for keys that keep them.
     bodies: Option<Box<Bodies>>,
+    pins: Arc<Mutex<Pins>>,
 }
 
 impl Meter {
@@ -112,6 +125,21 @@ impl Meter {
             stream,
             ttft_ms: None,
             bodies: None,
+            pins: gateway.pins.clone(),
+        }
+    }
+
+    /// Remembers which deployment holds a stored response, for the request
+    /// that continues it.
+    fn made_response(&self, response: &Value) {
+        if let Some(id) = response["id"].as_str() {
+            let turn = affinity::response_id(self.caller.key.key_id, id);
+            self.pins.lock().expect("poisoned").set(
+                turn,
+                &self.route.name,
+                self.route.id,
+                Instant::now(),
+            );
         }
     }
 
@@ -306,6 +334,9 @@ pub async fn openai_json(
         },
         _ => Usage::from_openai(&reply["usage"]).unwrap_or_default(),
     };
+    if endpoint == Endpoint::Responses {
+        meter.made_response(&reply);
+    }
     // ponytail: embeddings keep their input only; the vectors are of no use to read.
     if endpoint != Endpoint::Embeddings {
         meter.reply(&reply);
@@ -973,6 +1004,11 @@ impl Metered {
             } => {
                 if let Ok(chunk) = serde_json::from_str::<Value>(data) {
                     if *endpoint == Endpoint::Responses {
+                        if chunk["type"] == "response.created" {
+                            if let Some(meter) = &self.meter {
+                                meter.made_response(&chunk["response"]);
+                            }
+                        }
                         if chunk["type"] == "response.completed" {
                             if let Some(usage) = Usage::from_responses(&chunk["response"]["usage"])
                             {

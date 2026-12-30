@@ -126,6 +126,7 @@ export const routerSettingsSchema = z.object({
   fallbacks: fallbackListSchema,
   context_window_fallbacks: fallbackListSchema,
   content_policy_fallbacks: fallbackListSchema,
+  conversation_affinity: z.boolean(),
 });
 export type RouterSettings = z.infer<typeof routerSettingsSchema>;
 

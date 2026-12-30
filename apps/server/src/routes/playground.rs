@@ -12,6 +12,7 @@ use std::sync::Arc;
 use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult};
+use crate::gateway::affinity::Conversation;
 use crate::gateway::forward::{self, Endpoint};
 use crate::gateway::{router, Caller, Usage};
 use crate::models::money::nanos_to_usd;
@@ -68,9 +69,14 @@ async fn chat(
         key,
         end_user: None,
         tags: vec!["playground".into()],
+        session: None,
         slot,
     });
-    router::run(gateway, &caller.key, &model, |route| {
+    let conversation = Conversation {
+        session: None,
+        body: &body,
+    };
+    router::run(gateway, &caller.key, &model, Some(conversation), |route| {
         forward::openai_json(
             gateway,
             caller.clone(),

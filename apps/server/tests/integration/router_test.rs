@@ -527,3 +527,389 @@ async fn access_is_by_model_name_whichever_deployment_was_ticked() {
     assert_eq!(status, 200);
     assert_eq!(b.count(), 1, "any deployment of an allowed name may answer");
 }
+
+/// Two deployments of `gpt`, conversation affinity on, and a key.
+async fn twins<S>(app: &mut TestApp<S>, a: &Upstream, b: &Upstream) -> (i64, i64, String)
+where
+    S: Service<Request, Response = ServiceResponse, Error = actix_web::Error>,
+{
+    app.admin().await;
+    let first = deploy(app, a, "gpt", "gpt-4o", None).await;
+    let second = deploy(app, b, "gpt", "gpt-4o", None).await;
+    router(app, json!({"conversation_affinity": true})).await;
+    let key = setup(app).await;
+    (first, second, key)
+}
+
+/// Sends `body` to `path` and says which deployment answered.
+async fn answered_by<S>(
+    app: &mut TestApp<S>,
+    key: &str,
+    path: &str,
+    body: Value,
+    headers: &[(&str, &str)],
+) -> i64
+where
+    S: Service<Request, Response = ServiceResponse, Error = actix_web::Error>,
+{
+    let auth = format!("Bearer {key}");
+    let mut all = vec![("Authorization", auth.as_str())];
+    all.extend_from_slice(headers);
+    let (status, headers, body) = app.call_full("POST", path, Some(body), &all).await;
+    assert_eq!(status, 200, "{body}");
+    header(&headers, "x-litellm-model-id").parse().unwrap()
+}
+
+/// The conversation that opens with `opening`, `turns` replies in.
+fn conversation(opening: &str, turns: usize) -> Value {
+    let mut messages = vec![
+        json!({"role": "system", "content": "You are helpful."}),
+        json!({"role": "user", "content": opening}),
+    ];
+    for n in 0..turns {
+        messages.push(json!({"role": "assistant", "content": format!("reply {n}")}));
+        messages.push(json!({"role": "user", "content": format!("question {n}")}));
+    }
+    json!({"model": "gpt", "messages": messages})
+}
+
+const CHAT: &str = "/v1/chat/completions";
+
+async fn turn<S>(app: &mut TestApp<S>, key: &str, opening: &str, turns: usize) -> i64
+where
+    S: Service<Request, Response = ServiceResponse, Error = actix_web::Error>,
+{
+    answered_by(app, key, CHAT, conversation(opening, turns), &[]).await
+}
+
+#[actix_web::test]
+async fn a_conversation_stays_on_its_deployment_and_others_are_spread() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+
+    let mut used = std::collections::HashSet::new();
+    for n in 0..20 {
+        // Same system prompt, same first letter: still different conversations.
+        let opening = format!("Tell me about {n}");
+        let first = turn(&mut app, &key, &opening, 0).await;
+        for turns in 1..6 {
+            assert_eq!(turn(&mut app, &key, &opening, turns).await, first);
+        }
+        used.insert(first);
+    }
+    assert_eq!(used.len(), 2, "new conversations go to both deployments");
+}
+
+#[actix_web::test]
+async fn conversations_are_spread_unless_affinity_is_on() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+    router(&mut app, json!({})).await;
+    for turns in 0..40 {
+        turn(&mut app, &key, "Hello", turns).await;
+    }
+    assert!(a.count() > 0 && b.count() > 0);
+}
+
+#[actix_web::test]
+async fn a_conversation_moves_when_its_deployment_fails_and_stays_there() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (first, second, key) = twins(&mut app, &a, &b).await;
+    let pinned = turn(&mut app, &key, "Hello", 0).await;
+    let other = if pinned == first { second } else { first };
+    let path = format!("/api/models/{pinned}");
+
+    // Saving a model drops the routing cache, not where conversations live.
+    let broken = json!({"upstream_model": "fail-500"});
+    assert_eq!(app.call("PATCH", &path, Some(broken)).await.0, 200);
+    let (status, headers, _) = app
+        .call_full(
+            "POST",
+            CHAT,
+            Some(conversation("Hello", 1)),
+            &[("Authorization", &format!("Bearer {key}"))],
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(header(&headers, "x-litellm-attempted-retries"), "1");
+    assert_eq!(header(&headers, "x-litellm-model-id"), other.to_string());
+
+    let fixed = json!({"upstream_model": "gpt-4o"});
+    assert_eq!(app.call("PATCH", &path, Some(fixed)).await.0, 200);
+    for turns in 2..12 {
+        assert_eq!(turn(&mut app, &key, "Hello", turns).await, other);
+    }
+}
+
+#[actix_web::test]
+async fn a_conversation_skips_its_deployment_while_it_cools_down() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+    let pinned = turn(&mut app, &key, "Hello", 0).await;
+    let path = format!("/api/models/{pinned}");
+    let limited = json!({"upstream_model": "rate-limited"});
+    assert_eq!(app.call("PATCH", &path, Some(limited)).await.0, 200);
+    // Another conversation finds out.
+    for n in 0..20 {
+        turn(&mut app, &key, &format!("other {n}"), 0).await;
+    }
+    let before = a.count() + b.count();
+    assert_ne!(turn(&mut app, &key, "Hello", 1).await, pinned);
+    assert_eq!(a.count() + b.count(), before + 1, "answered at once");
+}
+
+/// Weight 0 is how a deployment is drained, or kept as a spare.
+#[actix_web::test]
+async fn a_conversation_leaves_a_deployment_that_gets_no_traffic() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (first, second, key) = twins(&mut app, &a, &b).await;
+    let pinned = turn(&mut app, &key, "Hello", 0).await;
+    let other = if pinned == first { second } else { first };
+    for (id, weight) in [(pinned, 0), (other, 1)] {
+        let (status, _) = app
+            .call(
+                "PATCH",
+                &format!("/api/models/{id}"),
+                Some(json!({"weight": weight})),
+            )
+            .await;
+        assert_eq!(status, 200);
+    }
+    assert_eq!(turn(&mut app, &key, "Hello", 1).await, other);
+}
+
+#[actix_web::test]
+async fn a_deleted_deployment_lets_its_conversations_go() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+    let pinned = turn(&mut app, &key, "Hello", 0).await;
+    let (status, _) = app
+        .call("DELETE", &format!("/api/models/{pinned}"), None)
+        .await;
+    assert!(status < 300);
+    assert_ne!(turn(&mut app, &key, "Hello", 1).await, pinned);
+}
+
+#[actix_web::test]
+async fn a_session_id_names_the_conversation() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+    for name in [
+        "x-litellm-session-id",
+        "x-claude-code-session-id",
+        "x-session-id",
+        "session-id",
+    ] {
+        let mut used = std::collections::HashSet::new();
+        for n in 0..12 {
+            let body = conversation(&format!("{name} {n}"), 0);
+            used.insert(answered_by(&mut app, &key, CHAT, body, &[(name, "s-1")]).await);
+        }
+        assert_eq!(used.len(), 1, "{name}");
+    }
+    for field in ["metadata", "litellm_metadata"] {
+        let mut used = std::collections::HashSet::new();
+        for n in 0..12 {
+            let mut body = conversation(&format!("{field} {n}"), 0);
+            body[field] = json!({"session_id": "s-2"});
+            used.insert(answered_by(&mut app, &key, CHAT, body, &[]).await);
+        }
+        assert_eq!(used.len(), 1, "{field}");
+    }
+    // One opening, many sessions: a template is not one conversation.
+    let mut used = std::collections::HashSet::new();
+    for n in 0..30 {
+        let id = format!("many-{n}");
+        let body = conversation("Summarise this", 0);
+        let headers = [("x-litellm-session-id", id.as_str())];
+        used.insert(answered_by(&mut app, &key, CHAT, body, &headers).await);
+    }
+    assert_eq!(used.len(), 2);
+}
+
+#[actix_web::test]
+async fn two_keys_do_not_share_a_conversation() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, _) = twins(&mut app, &a, &b).await;
+    let mut used = std::collections::HashSet::new();
+    for _ in 0..30 {
+        let key = setup(&mut app).await;
+        used.insert(turn(&mut app, &key, "Hello", 0).await);
+    }
+    assert_eq!(used.len(), 2);
+}
+
+#[actix_web::test]
+async fn every_conversation_endpoint_keeps_its_deployment() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+    let key_id = app.call("GET", "/api/keys", None).await.1["data"][0]["id"].clone();
+    let history = |turns: usize| conversation("Hello", turns)["messages"].clone();
+
+    let mut playground = std::collections::HashSet::new();
+    let mut messages = std::collections::HashSet::new();
+    let mut responses = std::collections::HashSet::new();
+    for turns in 0..12 {
+        let chat = json!({"key_id": key_id, "model": "gpt", "messages": history(turns)});
+        playground.insert(answered_by(&mut app, &key, "/api/playground/chat", chat, &[]).await);
+
+        let turns_only = history(turns).as_array().unwrap()[1..].to_vec();
+        let body = json!({"model": "gpt", "max_tokens": 9, "system": "You are helpful.",
+                          "messages": turns_only});
+        messages.insert(answered_by(&mut app, &key, "/v1/messages", body, &[]).await);
+
+        // The first turn is usually a bare string, the next ones a list.
+        let input = if turns == 0 {
+            json!("Hi there")
+        } else {
+            json!([{"role": "user", "content": [{"type": "input_text", "text": "Hi there"}]},
+                   {"role": "user", "content": format!("question {turns}")}])
+        };
+        let body = json!({"model": "gpt", "input": input});
+        responses.insert(answered_by(&mut app, &key, "/v1/responses", body, &[]).await);
+    }
+    assert_eq!(playground.len(), 1, "playground");
+    assert_eq!(messages.len(), 1, "messages");
+    assert_eq!(responses.len(), 1, "responses");
+
+    let mut embeddings = std::collections::HashSet::new();
+    for _ in 0..30 {
+        let body = json!({"model": "gpt", "input": "Hello"});
+        embeddings.insert(answered_by(&mut app, &key, "/v1/embeddings", body, &[]).await);
+    }
+    assert_eq!(embeddings.len(), 2, "embeddings are not conversations");
+}
+
+#[actix_web::test]
+async fn a_streamed_conversation_keeps_its_deployment() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+    let auth = format!("Bearer {key}");
+    for turns in 0..12 {
+        let mut body = conversation("Hello", turns);
+        body["stream"] = json!(true);
+        let (status, _) = app.call_text(CHAT, body, &[("Authorization", &auth)]).await;
+        assert_eq!(status, 200);
+    }
+    assert_eq!(a.count().max(b.count()), 12);
+}
+
+#[actix_web::test]
+async fn a_fallback_model_keeps_the_conversation_too() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+    let broken = Upstream::start().await;
+    deploy(&mut app, &broken, "primary", "fail-500", None).await;
+    router(
+        &mut app,
+        json!({"num_retries": 0, "conversation_affinity": true,
+               "fallbacks": [{"primary": ["gpt"]}]}),
+    )
+    .await;
+    let mut used = std::collections::HashSet::new();
+    for turns in 0..12 {
+        let mut body = conversation("Hello", turns);
+        body["model"] = json!("primary");
+        used.insert(answered_by(&mut app, &key, CHAT, body, &[]).await);
+    }
+    assert_eq!(used.len(), 1);
+}
+
+/// Few-shot prompts and templates open alike but are not one conversation.
+#[actix_web::test]
+async fn requests_that_only_open_alike_are_spread() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+    let mut used = std::collections::HashSet::new();
+    for n in 0..30 {
+        let mut body = conversation("An example", 1);
+        body["messages"][3]["content"] = json!(format!("The real question, {n}"));
+        used.insert(answered_by(&mut app, &key, CHAT, body, &[]).await);
+    }
+    assert_eq!(used.len(), 2);
+}
+
+/// Clients drop reasoning from old turns and edit the last message.
+#[actix_web::test]
+async fn a_conversation_is_found_by_the_turns_it_still_has() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+    for n in 0..10 {
+        let opening = format!("Hello {n}");
+        let first = turn(&mut app, &key, &opening, 0).await;
+        assert_eq!(turn(&mut app, &key, &opening, 1).await, first);
+        let mut edited = conversation(&opening, 2);
+        edited["messages"][3]["content"] = json!("changed my mind");
+        assert_eq!(answered_by(&mut app, &key, CHAT, edited, &[]).await, first);
+    }
+}
+
+/// A stored response only exists where it was made, so this needs no setting.
+#[actix_web::test]
+async fn a_response_is_continued_where_it_was_made() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    app.admin().await;
+    for upstream in [&a, &b] {
+        let model = json!({"name": "gpt", "provider": "openai", "upstream_model": "gpt-4o",
+                           "api_base": upstream.base, "api_key": "sk-test"});
+        assert_eq!(app.call("POST", "/api/models", Some(model)).await.0, 201);
+    }
+    let key = setup(&mut app).await;
+    let auth = format!("Bearer {key}");
+    let mut used = std::collections::HashSet::new();
+    for n in 0..24 {
+        let id = format!("resp_{n}");
+        let (before_a, before_b) = (a.count(), b.count());
+        let (status, _) = app
+            .call_text(
+                "/v1/responses",
+                json!({"model": "gpt", "input": "Hi", "stream": n % 2 == 0,
+                       "metadata": {"reply_id": id}}),
+                &[("Authorization", &auth)],
+            )
+            .await;
+        assert_eq!(status, 200);
+        let on_a = a.count() > before_a;
+        used.insert(on_a);
+        let next = json!({"model": "gpt", "input": "And?", "previous_response_id": id});
+        answered_by(&mut app, &key, "/v1/responses", next, &[]).await;
+        assert_eq!(
+            (a.count() - before_a, b.count() - before_b),
+            if on_a { (2, 0) } else { (0, 2) }
+        );
+    }
+    assert_eq!(used.len(), 2);
+}
+
+/// Another replica, or this one restarted, sends a session to the same place.
+#[actix_web::test]
+async fn a_session_needs_no_memory() {
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let (a, b) = (Upstream::start().await, Upstream::start().await);
+        let mut app = test_app().await;
+        let (_, _, key) = twins(&mut app, &a, &b).await;
+        let mut run = Vec::new();
+        for n in 0..20 {
+            let id = format!("session-{n}");
+            let headers = [("x-litellm-session-id", id.as_str())];
+            run.push(answered_by(&mut app, &key, CHAT, conversation("Hi", 0), &headers).await);
+        }
+        runs.push(run);
+    }
+    assert_eq!(runs[0], runs[1]);
+}
