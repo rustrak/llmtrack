@@ -395,6 +395,19 @@
     "statusFilter": {
       "active": "Activo",
       "inactive": "Inactivo"
+    },
+    "mode": {
+      "title": "Tipo",
+      "hint": "Qué hace el modelo. Decide qué envía «Probar conexión» y si aparece en el Playground; las aplicaciones pueden llamar a cualquier endpoint igualmente. Automático lo lee de la lista de precios y trata como chat a los modelos que no están en ella.",
+      "auto": "Automático",
+      "chat": "Chat",
+      "embedding": "Embeddings",
+      "decisions": "Decisiones",
+      "rerank": "Rerank",
+      "moderation": "Moderación",
+      "image_generation": "Imágenes",
+      "audio_speech": "Texto a voz",
+      "audio_transcription": "Transcripción"
     }
   },
   "pricing": {

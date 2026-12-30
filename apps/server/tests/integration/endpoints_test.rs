@@ -355,6 +355,169 @@ async fn moderations_pass_through_free() {
     assert_eq!(last_log(&app).await.cost_nanos, 0);
 }
 
+fn decision(model: &str) -> Value {
+    json!({"model": model, "input": "The database lags 45 s behind.",
+           "questions": [{"type": "predicate", "name": "page", "instructions": "Page someone?"}],
+           "safety_identifier": "user-7", "tags": ["ops"]})
+}
+
+#[actix_web::test]
+async fn decisions_pass_through_and_bill_the_cache_apart() {
+    let upstream = Upstream::start().await;
+    let mut app = test_app().await;
+    let key = setup(
+        &mut app,
+        &upstream,
+        "openai_compatible",
+        "decide",
+        "qwen-decide",
+        json!({"input": 1.0, "output": 9.0, "cache_read": 0.1, "cache_write": 1.25}),
+    )
+    .await;
+
+    let (status, body) = post(&mut app, "/v1/decisions", &key, decision("decide")).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["answers"][0]["probability"], 0.992);
+    assert_eq!(
+        body["usage"]["input_tokens"], 1136,
+        "the reply is untouched"
+    );
+
+    let sent = upstream.last();
+    assert_eq!(sent.path, "/v1/decisions");
+    let mut expected = decision("qwen-decide");
+    expected.as_object_mut().unwrap().remove("tags");
+    assert_eq!(sent.body, expected, "only the model and the tags change");
+
+    let log = last_log(&app).await;
+    assert_eq!(log.endpoint, "decisions");
+    assert_eq!((log.prompt_tokens, log.completion_tokens), (1136, 0));
+    assert_eq!((log.cached_tokens, log.cache_write_tokens), (544, 272));
+    // 320 text × $1 + 544 read × $0.10 + 272 written × $1.25, per 1M.
+    assert_eq!(log.cost_nanos, 320 * 1_000 + 544 * 100 + 272 * 1_250);
+}
+
+#[actix_web::test]
+async fn systemone_passes_through_with_its_own_shape() {
+    let upstream = Upstream::start().await;
+    let mut app = test_app().await;
+    let key = setup(
+        &mut app,
+        &upstream,
+        "openai_compatible",
+        "decide",
+        "qwen-decide",
+        json!({"input": 1.0, "output": 0.0}),
+    )
+    .await;
+    let questions = json!({"page": {"type": "noul", "instructions": "Page someone?"}});
+
+    let (status, body) = post(
+        &mut app,
+        "/v1/systemone",
+        &key,
+        json!({"model": "decide", "state": {"lag": 45}, "questions": questions}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["answers"]["page"]["noul"], 0.992);
+    let sent = upstream.last();
+    assert_eq!(sent.path, "/v1/systemone");
+    assert_eq!(
+        sent.body,
+        json!({"model": "qwen-decide", "state": {"lag": 45}, "questions": questions})
+    );
+    let log = last_log(&app).await;
+    assert_eq!(log.endpoint, "systemone");
+    assert_eq!((log.prompt_tokens, log.cost_nanos), (1136, 1136 * 1_000));
+}
+
+#[actix_web::test]
+async fn rerank_reads_its_tokens_from_meta() {
+    let upstream = Upstream::start().await;
+    let mut app = test_app().await;
+    let key = setup(
+        &mut app,
+        &upstream,
+        "openai_compatible",
+        "rerank",
+        "qwen-reranker",
+        json!({"input": 1.0, "output": 0.0}),
+    )
+    .await;
+
+    let (status, body) = post(
+        &mut app,
+        "/v1/rerank",
+        &key,
+        json!({"model": "rerank", "query": "capital?", "documents": ["Berlin", "Paris"], "top_n": 2}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["results"][0]["index"], 1);
+    let sent = upstream.last();
+    assert_eq!(sent.path, "/v1/rerank");
+    assert_eq!(sent.body["model"], "qwen-reranker");
+    assert_eq!(sent.body["documents"], json!(["Berlin", "Paris"]));
+    let log = last_log(&app).await;
+    assert_eq!(log.endpoint, "rerank");
+    assert_eq!((log.prompt_tokens, log.cost_nanos), (43, 43 * 1_000));
+}
+
+#[actix_web::test]
+async fn decisions_answer_to_the_key_and_report_provider_errors() {
+    let upstream = Upstream::start().await;
+    let mut app = test_app().await;
+    let rates = json!({"input": 1.0, "output": 0.0});
+    let key = setup(
+        &mut app,
+        &upstream,
+        "openai_compatible",
+        "decide",
+        "too-long",
+        rates.clone(),
+    )
+    .await;
+
+    let (status, body) = post(&mut app, "/v1/decisions", &key, decision("decide")).await;
+    assert_eq!(status, 400);
+    assert_eq!(body["error"]["code"], "context_length_exceeded");
+    app.state.gateway.flush().await;
+    let (_, logs) = app.call("GET", "/api/logs", None).await;
+    assert_eq!(logs["data"][0]["endpoint"], "decisions");
+    assert_eq!(logs["data"][0]["status_code"], 400);
+
+    setup(
+        &mut app,
+        &upstream,
+        "anthropic",
+        "claude",
+        "claude",
+        rates.clone(),
+    )
+    .await;
+    let calls = upstream.count();
+    let (status, body) = post(&mut app, "/v1/decisions", &key, decision("claude")).await;
+    assert_eq!(status, 400, "Anthropic has no decisions: {body}");
+
+    let (_, team) = app
+        .call("POST", "/api/teams", Some(json!({"name": "no models"})))
+        .await;
+    let (_, other) = app
+        .call(
+            "POST",
+            "/api/keys",
+            Some(json!({"team_id": team["id"], "name": "app"})),
+        )
+        .await;
+    let other = other["key"].as_str().unwrap();
+    for path in ["/v1/decisions", "/v1/systemone", "/v1/rerank"] {
+        let (status, _) = post(&mut app, path, other, decision("decide")).await;
+        assert_eq!(status, 403, "{path}");
+    }
+    assert_eq!(upstream.count(), calls, "none of them reached a provider");
+}
+
 #[actix_web::test]
 async fn transcriptions_forward_the_upload_with_the_provider_model() {
     let upstream = Upstream::start().await;

@@ -1,6 +1,7 @@
 import { request } from '@/shared/api/http';
 import {
   catalogStatusSchema,
+  type ModelMode,
   modelSchema,
   probeSchema,
   type RouterSettings,
@@ -23,7 +24,10 @@ export const deleteModel = (id: number) =>
 export const syncCatalog = () =>
   request('POST', '/api/catalog/sync', catalogStatusSchema);
 
-/** "Test Connect": one token from the provider with the settings as typed. */
+/**
+ * "Test Connect": the smallest request the model answers, with the settings
+ * as typed.
+ */
 export const testModel = (body: {
   model_id?: number;
   provider: string;
@@ -31,6 +35,7 @@ export const testModel = (body: {
   api_base: string | null;
   api_version: string | null;
   api_key?: string | null;
+  mode: ModelMode | null;
 }) => request('POST', '/api/models/test', probeSchema, body);
 
 export const saveRouterSettings = (body: RouterSettings) =>

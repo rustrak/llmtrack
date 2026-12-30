@@ -104,6 +104,7 @@ function ModelsPage() {
         upstream_model: model.upstream_model,
         api_base: model.api_base,
         api_version: model.api_version,
+        mode: model.mode,
       }),
     [testConnection],
   );

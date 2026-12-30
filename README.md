@@ -149,7 +149,8 @@ takes it.
 
 | | |
 |---|---|
-| OpenAI | chat, completions, responses, embeddings, images, audio, moderations |
+| OpenAI | chat, completions, responses, embeddings, images, audio, moderations, decisions |
+| Others | `/v1/systemone` (Jev, Clef), `/v1/rerank` (Cohere, Jina, vLLM) |
 | Anthropic | `/v1/messages` |
 | Providers | OpenAI, Azure OpenAI, Anthropic, Gemini, Groq, Mistral, DeepSeek, OpenRouter, Together, Ollama, any OpenAI-compatible server |
 

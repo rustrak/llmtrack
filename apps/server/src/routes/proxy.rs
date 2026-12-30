@@ -16,7 +16,7 @@ use crate::gateway::{router, Caller, KeyContext, Slot};
 const MAX_BODY: usize = 32 * 1024 * 1024;
 
 /// The JSON endpoints, each one route.
-const JSON_ENDPOINTS: [Endpoint; 7] = [
+const JSON_ENDPOINTS: [Endpoint; 10] = [
     Endpoint::ChatCompletions,
     Endpoint::Completions,
     Endpoint::Embeddings,
@@ -24,6 +24,9 @@ const JSON_ENDPOINTS: [Endpoint; 7] = [
     Endpoint::ImageGenerations,
     Endpoint::AudioSpeech,
     Endpoint::Moderations,
+    Endpoint::Decisions,
+    Endpoint::SystemOne,
+    Endpoint::Rerank,
 ];
 
 pub fn configure(cfg: &mut web::ServiceConfig) {

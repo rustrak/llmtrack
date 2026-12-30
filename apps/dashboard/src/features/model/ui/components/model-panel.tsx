@@ -30,10 +30,13 @@ import { createModel, updateModel } from '../../api/mutations';
 import { searchCatalog } from '../../api/queries';
 import {
   defaultsFor,
+  MODE_CHOICES,
+  type ModeChoice,
   type ModelFormValues,
   type ModelPayload,
   mappingFor,
   modelFormSchema,
+  modeOf,
   toModelPayloads,
 } from '../../model/model-form';
 import { ConnectionFields } from './connection-fields';
@@ -250,6 +253,12 @@ function ModelForm({ model, providers, onClose, onSaved }: ModelFormProps) {
               <PricingSection form={form} entries={entries} />
             </PanelSection>
             <PanelSection
+              title={t('mode.title')}
+              summary={t(`mode.${form.watch('mode')}`)}
+            >
+              <ModeField form={form} />
+            </PanelSection>
+            <PanelSection
               title={t('advanced.title')}
               summary={
                 weight
@@ -301,6 +310,25 @@ async function saveAll(payloads: ModelPayload[], model?: Model) {
     if (!result.success) return { name: payload.name, error: result.error };
   }
   return null;
+}
+
+/** What the models do, for those the price list does not know. */
+function ModeField({ form }: { form: UseFormReturn<ModelFormValues> }) {
+  const t = useTranslations('models');
+  return (
+    <FormItem>
+      <Choice
+        aria-label={t('mode.title')}
+        value={form.watch('mode')}
+        onChange={(value) => form.setValue('mode', value as ModeChoice)}
+        options={MODE_CHOICES.map((mode) => ({
+          value: mode,
+          label: t(`mode.${mode}`),
+        }))}
+      />
+      <p className="text-fg-subtle text-meta">{t('mode.hint')}</p>
+    </FormItem>
+  );
 }
 
 /** Deployment weight: how much of its name's traffic it takes. */
@@ -358,6 +386,7 @@ function TestConnect({
           api_base: values.api_base.trim() || null,
           api_version: values.api_version.trim() || null,
           api_key: values.api_key.trim() || null,
+          mode: modeOf(values.mode),
         });
         setTesting(false);
       }}

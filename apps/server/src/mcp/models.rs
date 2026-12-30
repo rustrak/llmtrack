@@ -44,6 +44,11 @@ pub struct CreateModelArgs {
     /// `catalog`, `custom` or `free`
     #[serde(skip_serializing_if = "Option::is_none")]
     pricing_mode: Option<String>,
+    /// What it does: `chat`, `embedding`, `decisions`, `rerank`, `moderation`,
+    /// `image_generation`, `audio_speech` or `audio_transcription`; the price
+    /// list says when absent
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<String>,
     /// Share of traffic among models with the same name
     #[serde(skip_serializing_if = "Option::is_none")]
     weight: Option<i64>,

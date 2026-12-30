@@ -5,7 +5,7 @@ import { readableMessage } from '@/shared/lib/form-errors';
 import { testModel } from '../../api/mutations';
 
 /**
- * "Test connection": one token to the provider, the outcome as a
+ * "Test connection": a tiny request to the provider, the outcome as a
  * toast titled with the model's name. Used by the table's action and the
  * model panel alike.
  */

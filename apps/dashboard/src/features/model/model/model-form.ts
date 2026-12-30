@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import type { Model, Pricing } from '@/shared/api/schemas';
+import {
+  MODEL_MODES,
+  type Model,
+  type ModelMode,
+  type Pricing,
+} from '@/shared/api/schemas';
 
 type Translate = (key: string) => string;
 
@@ -30,6 +35,14 @@ export function emptyRates(): Rates {
 /** How a model is priced: the price list, its own rates, or not at all. */
 export const PRICING_MODES = ['catalog', 'custom', 'free'] as const;
 export type PricingMode = (typeof PRICING_MODES)[number];
+
+/** What the models do; `auto` leaves it to the price list. */
+export const MODE_CHOICES = ['auto', ...MODEL_MODES] as const;
+export type ModeChoice = (typeof MODE_CHOICES)[number];
+
+/** The mode the API takes: `null` follows the price list. */
+export const modeOf = (choice: ModeChoice): ModelMode | null =>
+  choice === 'auto' ? null : choice;
 
 const isAmount = (v: string) =>
   v.trim() === '' || (Number.isFinite(Number(v)) && Number(v) >= 0);
@@ -79,6 +92,7 @@ export function modelFormSchema(t: Translate) {
         .refine((v) => v === '' || /^\d+$/.test(v), {
           message: t('form.weightInvalid'),
         }),
+      mode: z.enum(MODE_CHOICES),
     })
     .superRefine((values, ctx) => {
       if (values.pricing_mode !== 'custom') return;
@@ -118,6 +132,7 @@ export interface ModelPayload {
   pricing: Pricing | null;
   pricing_mode: PricingMode;
   weight: number | null;
+  mode: ModelMode | null;
   api_key?: string | null;
 }
 
@@ -202,6 +217,7 @@ export function toModelPayloads(
         values.pricing_mode === 'custom' ? toPricing(values.rates) : null,
       pricing_mode: values.pricing_mode,
       weight: values.weight.trim() === '' ? null : Number(values.weight),
+      mode: modeOf(values.mode),
     };
     if (mode === 'edit' && values.clear_api_key) {
       payload.api_key = null;
@@ -234,5 +250,6 @@ export function defaultsFor(model?: Model): ModelFormValues {
       ? ratesFrom(model.custom_pricing)
       : emptyRates(),
     weight: model?.weight == null ? '' : String(model.weight),
+    mode: model?.mode ?? 'auto',
   };
 }

@@ -20,8 +20,10 @@ pub fn trim(value: &mut Value) {
                 match item {
                     Value::String(s)
                         if s.len() >= INLINE_FILE
-                            && (matches!(key.as_str(), "data" | "b64_json" | "file_data")
-                                || s.starts_with("data:")) =>
+                            && (matches!(
+                                key.as_str(),
+                                "data" | "b64_json" | "file_data" | "base64" | "data_base64"
+                            ) || s.starts_with("data:")) =>
                     {
                         *item = Value::String(format!("[{} bytes omitted]", s.len()));
                     }
@@ -391,8 +393,15 @@ mod tests {
             {"type": "text", "text": "x".repeat(5000)},
             {"type": "image_url", "image_url": {"url": image}},
             {"type": "image", "source": {"type": "base64", "data": "B".repeat(3000)}},
-        ]}], "data": [{"b64_json": "C".repeat(1500)}]});
+        ]}], "data": [{"b64_json": "C".repeat(1500)}],
+            "images": [{"content_type": "image/png", "base64": "D".repeat(1200)}],
+            "assets": {"photo": {"data_base64": "E".repeat(1100)}}});
         trim(&mut body);
+        assert_eq!(body["images"][0]["base64"], "[1200 bytes omitted]");
+        assert_eq!(
+            body["assets"]["photo"]["data_base64"],
+            "[1100 bytes omitted]"
+        );
         let content = &body["messages"][0]["content"];
         assert_eq!(content[0]["text"].as_str().unwrap().len(), 5000);
         assert_eq!(content[1]["image_url"]["url"], "[2022 bytes omitted]");
