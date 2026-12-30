@@ -32,6 +32,7 @@ const base: ModelFormValues = {
   pricing_mode: 'catalog',
   rates: emptyRates(),
   weight: '',
+  mode: 'auto',
 };
 
 describe('mappingFor', () => {
@@ -64,6 +65,7 @@ describe('toModelPayloads', () => {
       pricing: null,
       pricing_mode: 'catalog',
       weight: null,
+      mode: null,
     });
   });
 
@@ -94,6 +96,12 @@ describe('toModelPayloads', () => {
       'create',
     );
     expect(payloads.every((p) => p.pricing?.cache_read === 0.3)).toBe(true);
+  });
+
+  it('says what the models do only when it was chosen', () => {
+    const payloads = toModelPayloads({ ...base, mode: 'decisions' }, 'create');
+    expect(payloads.map((p) => p.mode)).toEqual(['decisions', 'decisions']);
+    expect(toModelPayloads(base, 'edit')[0].mode).toBeNull();
   });
 
   it('keeps the stored key on edit unless a new one is typed or it is cleared', () => {
@@ -161,12 +169,15 @@ describe('defaultsFor', () => {
       is_active: true,
       created_at: '2026-01-01T00:00:00Z',
       weight: null,
+      mode: 'decisions',
     });
     expect(edited.mappings).toEqual([
       { public_name: 'm', upstream_model: 'u', catalog_key: null },
     ]);
     expect(edited.pricing_mode).toBe('custom');
     expect(edited.rates.output).toBe('2');
+    expect(edited.mode).toBe('decisions');
+    expect(defaultsFor().mode).toBe('auto');
   });
 });
 

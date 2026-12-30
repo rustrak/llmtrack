@@ -49,6 +49,9 @@ impl Usage {
                 .as_i64()
                 .or_else(|| usage["prompt_cache_hit_tokens"].as_i64())
                 .unwrap_or(0),
+            cache_write_tokens: usage["prompt_tokens_details"]["cache_write_tokens"]
+                .as_i64()
+                .unwrap_or(0),
             reasoning_tokens: usage["completion_tokens_details"]["reasoning_tokens"]
                 .as_i64()
                 .unwrap_or(0),
@@ -56,7 +59,8 @@ impl Usage {
         })
     }
 
-    /// The Responses API's `usage` (`input_tokens`, `output_tokens`).
+    /// The Responses API's `usage` (`input_tokens`, `output_tokens`), which
+    /// Decisions and System One share.
     pub fn from_responses(usage: &Value) -> Option<Self> {
         let prompt_tokens = usage["input_tokens"].as_i64()?;
         Some(Self {
@@ -65,11 +69,36 @@ impl Usage {
             cached_tokens: usage["input_tokens_details"]["cached_tokens"]
                 .as_i64()
                 .unwrap_or(0),
+            cache_write_tokens: usage["input_tokens_details"]["cache_write_tokens"]
+                .as_i64()
+                .unwrap_or(0),
             reasoning_tokens: usage["output_tokens_details"]["reasoning_tokens"]
                 .as_i64()
                 .unwrap_or(0),
             ..Self::default()
         })
+    }
+
+    /// What a rerank reply read: Cohere's `meta`, or the `usage` Jina and
+    /// vLLM send.
+    // ponytail: searches (Cohere's `search_units`) are not priced; add a
+    // per-search rate when a provider that bills them is supported.
+    pub fn from_rerank(reply: &Value) -> Self {
+        let meta = &reply["meta"];
+        let prompt_tokens = [
+            &meta["tokens"]["input_tokens"],
+            &meta["billed_units"]["input_tokens"],
+            &meta["billed_units"]["total_tokens"],
+            &reply["usage"]["prompt_tokens"],
+            &reply["usage"]["total_tokens"],
+        ]
+        .into_iter()
+        .find_map(Value::as_i64)
+        .unwrap_or(0);
+        Self {
+            prompt_tokens,
+            ..Self::default()
+        }
     }
 
     /// Anthropic's `usage`, whose `input_tokens` excludes the cache: the
@@ -115,6 +144,9 @@ pub struct Route {
     /// Whether the provider serves `/responses` itself.
     pub native_responses: bool,
     pub upstream_model: String,
+    /// What it does, as the price list says it: `chat`, `embedding`,
+    /// `decisions`… Its own word first, then the list's, then `chat`.
+    pub mode: String,
     pub api_base: String,
     pub api_version: Option<String>,
     pub api_key: Option<String>,
@@ -126,6 +158,13 @@ pub struct Route {
     pub created_at: DateTime<Utc>,
     /// Share of its name's traffic; see [`router`].
     pub weight: Option<i64>,
+}
+
+impl Route {
+    /// Whether it answers chat completions, itself or translated.
+    pub fn chats(&self) -> bool {
+        matches!(self.mode.as_str(), "chat" | "completion" | "responses")
+    }
 }
 
 /// Every active deployment, grouped by model name, and how to route them.
@@ -630,6 +669,10 @@ impl Gateway {
                     stream_usage: provider.stream_usage,
                     native_responses: provider.native_responses,
                     upstream_model: model.upstream_model,
+                    mode: model
+                        .mode
+                        .or_else(|| listed.map(|e| e.mode.clone()))
+                        .unwrap_or_else(|| "chat".into()),
                     api_base,
                     api_version: model.api_version,
                     api_key,
@@ -788,5 +831,35 @@ mod tests {
         let spend = Arc::new(AtomicI64::new(42));
         spend.fetch_add(8, Ordering::Relaxed);
         assert_eq!(spend.load(Ordering::Relaxed), 50);
+    }
+
+    #[test]
+    fn openai_usage_counts_what_was_written_to_the_cache() {
+        let chat = json!({"prompt_tokens": 9, "completion_tokens": 1,
+            "prompt_tokens_details": {"cached_tokens": 2, "cache_write_tokens": 5}});
+        assert_eq!(Usage::from_openai(&chat).unwrap().cache_write_tokens, 5);
+        let responses = json!({"input_tokens": 9, "output_tokens": 1,
+            "input_tokens_details": {"cached_tokens": 2, "cache_write_tokens": 5}});
+        assert_eq!(
+            Usage::from_responses(&responses)
+                .unwrap()
+                .cache_write_tokens,
+            5
+        );
+    }
+
+    #[test]
+    fn rerank_usage_is_wherever_the_provider_puts_it() {
+        for reply in [
+            json!({"meta": {"tokens": {"input_tokens": 43}, "billed_units": {"total_tokens": 50}}}),
+            json!({"meta": {"billed_units": {"input_tokens": 43}}}),
+            json!({"meta": {"billed_units": {"total_tokens": 43}}}),
+            json!({"usage": {"prompt_tokens": 43, "total_tokens": 43}}),
+            json!({"usage": {"total_tokens": 43}}),
+        ] {
+            assert_eq!(Usage::from_rerank(&reply).prompt_tokens, 43, "{reply}");
+        }
+        let by_search = json!({"meta": {"billed_units": {"search_units": 1}}});
+        assert_eq!(Usage::from_rerank(&by_search), Usage::default());
     }
 }

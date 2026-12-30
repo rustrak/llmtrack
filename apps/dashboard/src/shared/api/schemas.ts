@@ -76,6 +76,19 @@ export const pricingSchema = z.object({
 });
 export type Pricing = z.infer<typeof pricingSchema>;
 
+/** What a model does, in the price list's words. */
+export const MODEL_MODES = [
+  'chat',
+  'embedding',
+  'decisions',
+  'rerank',
+  'moderation',
+  'image_generation',
+  'audio_speech',
+  'audio_transcription',
+] as const;
+export type ModelMode = (typeof MODEL_MODES)[number];
+
 export const modelSchema = z.object({
   id: z.number(),
   name: z.string(),
@@ -91,6 +104,8 @@ export const modelSchema = z.object({
   /** Where the price comes from; `none` is a list model the list lacks. */
   pricing_source: z.enum(['custom', 'catalog', 'free', 'none']),
   pricing_mode: z.enum(['catalog', 'custom', 'free']),
+  /** Set by an admin; null follows the price list. */
+  mode: z.enum(MODEL_MODES).nullable(),
   is_active: z.boolean(),
   created_at: z.string(),
   /** Share of its name's traffic among the name's deployments. */

@@ -149,3 +149,33 @@ async fn it_lists_the_models_the_key_may_call() {
     assert_eq!(status, 200, "{models}");
     assert_eq!(models, json!(["gpt"]));
 }
+
+#[actix_web::test]
+async fn it_leaves_out_models_that_do_not_chat() {
+    let upstream = Upstream::start().await;
+    let mut app = test_app().await;
+    let (key_id, _) = setup(&mut app, &upstream).await;
+    for (name, upstream_model, mode) in [
+        ("decide", "qwen-decide", json!("decisions")),
+        ("vectors", "text-embedding-3-small", Value::Null),
+        ("tuned", "text-embedding-3-small", json!("chat")),
+    ] {
+        let (status, body) = app
+            .call(
+                "POST",
+                "/api/models",
+                Some(json!({"name": name, "provider": "openai", "mode": mode,
+                            "upstream_model": upstream_model, "api_base": upstream.base})),
+            )
+            .await;
+        assert_eq!(status, 201, "{body}");
+    }
+    let (_, models) = app
+        .call(
+            "GET",
+            &format!("/api/playground/models?key_id={key_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(models, json!(["gpt", "tuned"]));
+}

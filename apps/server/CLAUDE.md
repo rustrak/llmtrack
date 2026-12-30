@@ -41,9 +41,16 @@ src/
 
 `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/embeddings`,
 `/v1/images/generations`, `/v1/audio/speech`, `/v1/audio/transcriptions`,
-`/v1/audio/translations`, `/v1/moderations`, `/v1/models`, Anthropic's
+`/v1/audio/translations`, `/v1/moderations`, `/v1/decisions`,
+`/v1/systemone`, `/v1/rerank`, `/v1/models`, Anthropic's
 `/v1/messages` and `/v1/messages/count_tokens`, and `/v1/key/info`
 (a key reads its own spend and limits).
+
+`/v1/decisions` (OpenAI's Decisions API), `/v1/systemone` (the same idea in
+Jev's and Clef's shape) and `/v1/rerank` (Cohere's shape) are passed through:
+the questions and answers are neither checked nor translated between shapes, so
+a model answers the ones its provider serves. Limits (questions, choices)
+differ per provider and are the provider's to enforce.
 
 ## The router
 
@@ -118,6 +125,15 @@ table (`request_bodies_fts`, accents folded) kept by triggers; PostgreSQL:
 trigger that leaves a body it cannot index (over 1 MB) unindexed rather than
 failing the usage batch. `db::BODIES_MATCHING_12` and `db::text_query` are
 the two spellings.
+
+## What a model does
+
+`models.mode` (`models/llm_model::MODEL_MODES`, the price list's words) is set
+by an admin or null, which follows the price list, then `chat`. "Test Connect"
+sends each kind the smallest request it answers (an image model draws one
+image, at its price; a decision model without `/decisions` is asked in System
+One), and the Playground offers only models that chat. Routing never reads it:
+any endpoint may be called on any model.
 
 ## Playground
 
@@ -253,7 +269,7 @@ its price-list entry (`catalog_key`, picked, or matched by name when not);
 $0 (tokens still count). A `catalog` model the list lacks reports
 `pricing_source: none`, which the dashboard warns about; `free` does not. The catalog ships in the binary and an admin can sync it from
 its URL (`pricing/model_prices.json` in this repo); the synced copy is kept in `settings`. The formula:
-prompt tokens include cache reads and writes, which are taken out
+prompt tokens include cache reads and writes (OpenAI's `cache_write_tokens` too), which are taken out
 and billed at their rates; reasoning tokens bill at their rate or the output
 rate; past the long-context threshold every rate switches tier.
 
@@ -323,5 +339,7 @@ Write the test first.
 - Routing is simple shuffle only (no latency- or usage-based
   strategies); no Bedrock/Vertex (their signing is not OpenAI's), no batch or service-tier
   prices.
+- A rerank billed by search (Cohere's `search_units`) costs $0: only tokens are
+  priced.
 - A whisper transcription without a usage block bills $0: the gateway does
   not decode audio to learn its length.

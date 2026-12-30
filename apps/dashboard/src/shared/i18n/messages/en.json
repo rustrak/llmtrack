@@ -405,6 +405,19 @@
     "statusFilter": {
       "active": "Active",
       "inactive": "Inactive"
+    },
+    "mode": {
+      "title": "Type",
+      "hint": "What the model does. It decides what “Test connect” sends and whether the Playground offers it; applications can call any endpoint either way. Automatic reads it from the price list, and takes a model it does not list for a chat model.",
+      "auto": "Automatic",
+      "chat": "Chat",
+      "embedding": "Embeddings",
+      "decisions": "Decisions",
+      "rerank": "Rerank",
+      "moderation": "Moderation",
+      "image_generation": "Images",
+      "audio_speech": "Text to speech",
+      "audio_transcription": "Transcription"
     }
   },
   "pricing": {

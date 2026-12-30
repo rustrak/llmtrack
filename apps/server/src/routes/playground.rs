@@ -88,7 +88,7 @@ struct KeyQuery {
     key_id: i64,
 }
 
-/// The model names a key may call, for the Playground's picker.
+/// The model names a key may chat with, for the Playground's picker.
 async fn models(
     state: web::Data<AppState>,
     CurrentUser(user): CurrentUser,
@@ -101,6 +101,7 @@ async fn models(
         .allowed_routes(&key)
         .await?
         .iter()
+        .filter(|route| route.chats())
         .map(|route| route.name.clone())
         .collect();
     Ok(HttpResponse::Ok().json(names))
