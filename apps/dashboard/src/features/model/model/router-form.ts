@@ -47,11 +47,7 @@ export function routerFormSchema(t: Translate) {
     fallbacks: rows,
     context_window_fallbacks: rows,
     content_policy_fallbacks: rows,
-    prefix: z.object({
-      enabled: z.boolean(),
-      max_cached_blocks: whole(t, 1_000_000),
-      per_key: z.boolean(),
-    }),
+    conversation_affinity: z.boolean(),
   });
 }
 export type RouterFormValues = z.infer<ReturnType<typeof routerFormSchema>>;
@@ -64,13 +60,7 @@ export function routerDefaults(settings: RouterSettings): RouterFormValues {
     fallbacks: toFallbackRows(settings.fallbacks),
     context_window_fallbacks: toFallbackRows(settings.context_window_fallbacks),
     content_policy_fallbacks: toFallbackRows(settings.content_policy_fallbacks),
-    prefix: settings.prefix
-      ? {
-          enabled: settings.prefix.enabled,
-          max_cached_blocks: String(settings.prefix.max_cached_blocks),
-          per_key: settings.prefix.per_key,
-        }
-      : { enabled: false, max_cached_blocks: '0', per_key: false },
+    conversation_affinity: settings.conversation_affinity,
   };
 }
 
@@ -82,10 +72,6 @@ export function toRouterPayload(values: RouterFormValues): RouterSettings {
     fallbacks: fromFallbackRows(values.fallbacks),
     context_window_fallbacks: fromFallbackRows(values.context_window_fallbacks),
     content_policy_fallbacks: fromFallbackRows(values.content_policy_fallbacks),
-    prefix: {
-      enabled: values.prefix.enabled,
-      max_cached_blocks: Number(values.prefix.max_cached_blocks),
-      per_key: values.prefix.per_key,
-    },
+    conversation_affinity: values.conversation_affinity,
   };
 }

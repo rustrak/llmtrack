@@ -35,7 +35,8 @@ const ANY = '*';
 
 /**
  * The router settings: how often a failed request is retried, when a
- * deployment sits out, and which models take over when one cannot answer.
+ * deployment sits out, whether conversations stay on one, and which models
+ * take over when one cannot answer.
  */
 export function RouterSettingsForm({
   settings,
@@ -97,6 +98,24 @@ export function RouterSettingsForm({
           {number('allowed_fails')}
           {number('cooldown_time')}
         </SettingSection>
+        <SettingSection title={t('router.conversations')}>
+          <FormField
+            control={form.control}
+            name="conversation_affinity"
+            render={({ field }) => (
+              <SettingRow
+                title={t('router.conversation_affinity')}
+                description={t('router.conversation_affinityHint')}
+              >
+                <Switch
+                  aria-label={t('router.conversation_affinity')}
+                  checked={field.value}
+                  onCheckedChange={field.onChange}
+                />
+              </SettingRow>
+            )}
+          />
+        </SettingSection>
         {FALLBACK_KINDS.map((kind) => (
           <FallbackEditor
             key={kind}
@@ -105,70 +124,6 @@ export function RouterSettingsForm({
             names={names}
           />
         ))}
-        <SettingSection title={t('router.prefix.title')} description={t('router.prefix.hint')}>
-          <FormField
-            control={form.control}
-            name="prefix.enabled"
-            render={({ field }) => (
-              <SettingRow
-                title={t('router.prefix.enabled')}
-                description={t('router.prefix.enabledHint')}
-              >
-                <FormItem>
-                  <FormControl>
-                    <Switch
-                      aria-label={t('router.prefix.enabled')}
-                      checked={field.value}
-                      onCheckedChange={field.onChange}
-                    />
-                  </FormControl>
-                </FormItem>
-              </SettingRow>
-            )}
-          />
-          <FormField
-            control={form.control}
-            name="prefix.max_cached_blocks"
-            render={({ field }) => (
-              <SettingRow
-                title={t('router.prefix.max_cached_blocks')}
-                description={t('router.prefix.max_cached_blocksHint')}
-              >
-                <FormItem>
-                  <FormControl>
-                    <Input
-                      inputMode="numeric"
-                      className="font-mono tabular-nums"
-                      aria-label={t('router.prefix.max_cached_blocks')}
-                      {...field}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              </SettingRow>
-            )}
-          />
-          <FormField
-            control={form.control}
-            name="prefix.per_key"
-            render={({ field }) => (
-              <SettingRow
-                title={t('router.prefix.perKey')}
-                description={t('router.prefix.perKeyHint')}
-              >
-                <FormItem>
-                  <FormControl>
-                    <Switch
-                      aria-label={t('router.prefix.perKey')}
-                      checked={field.value}
-                      onCheckedChange={field.onChange}
-                    />
-                  </FormControl>
-                </FormItem>
-              </SettingRow>
-            )}
-          />
-        </SettingSection>
         <div className="mt-4 flex items-center justify-end gap-3">
           <FormRootError />
           <Button

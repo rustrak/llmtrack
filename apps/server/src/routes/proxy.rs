@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::app::AppState;
 use crate::error::{AppError, AppResult};
+use crate::gateway::affinity::Conversation;
 use crate::gateway::forward::{self, AnthropicHeaders, Endpoint, Part};
 use crate::gateway::{router, Caller, KeyContext, Slot};
 
@@ -100,6 +101,15 @@ async fn key_info(state: web::Data<AppState>, req: HttpRequest) -> AppResult<Htt
 const MAX_TAGS: usize = 20;
 const MAX_TAG_LEN: usize = 64;
 const MAX_END_USER_LEN: usize = 256;
+const MAX_SESSION_LEN: usize = 256;
+/// Where clients name their conversation: the gateway's own header first, then
+/// what Claude Code, opencode and Codex send by themselves.
+const SESSION_HEADERS: [&str; 4] = [
+    "x-litellm-session-id",
+    "x-claude-code-session-id",
+    "x-session-id",
+    "session-id",
+];
 
 fn bounded(value: &str, max: usize) -> Option<String> {
     let value = value.trim();
@@ -112,7 +122,8 @@ fn bounded(value: &str, max: usize) -> Option<String> {
 /// `x-litellm-tags` (comma-separated), then `tags`, `metadata.tags` and
 /// `litellm_metadata.tags`. Tags and `litellm_metadata` are the gateway's,
 /// so they are taken out of the body; `user` and `metadata.user_id` are the
-/// provider's own fields and stay.
+/// provider's own fields and stay. The conversation: [`SESSION_HEADERS`], then
+/// `litellm_metadata.session_id` and `metadata.session_id`.
 fn caller(
     (key, slot): (Arc<KeyContext>, Slot),
     req: &HttpRequest,
@@ -157,12 +168,19 @@ fn caller(
         }
     }
     listed(gateway_meta.get("tags").cloned());
+
+    let session = SESSION_HEADERS
+        .iter()
+        .find_map(|name| header(name))
+        .or_else(|| gateway_meta["session_id"].as_str())
+        .or_else(|| body.get("metadata").and_then(|m| m["session_id"].as_str()))
+        .and_then(|id| bounded(id, MAX_SESSION_LEN));
     Arc::new(Caller {
         key,
         end_user,
         tags,
+        session,
         slot,
-        prefix_cached: std::sync::atomic::AtomicI64::new(0),
     })
 }
 
@@ -192,25 +210,14 @@ async fn json_endpoint(
 ) -> AppResult<HttpResponse> {
     let (caller, model, body) = admit(&state, &req, &body).await?;
     let gateway = &state.gateway;
-    let tokens = router::prefix_tokens(&Value::Object(body.clone()));
-    if let Some((route, cached)) =
-        router::prefix_lookup(gateway, &caller.key, &model, &tokens).await
-    {
-        caller
-            .prefix_cached
-            .store(cached, std::sync::atomic::Ordering::Relaxed);
-        return forward::openai_json(gateway, caller, route, endpoint, body.clone()).await;
-    }
-    let mut answered: Option<i64> = None;
-    let response = router::run(gateway, &caller.key, &model, |route| {
-        answered = Some(route.id);
+    let conversation = endpoint.converses().then_some(Conversation {
+        session: caller.session.as_deref(),
+        body: &body,
+    });
+    router::run(gateway, &caller.key, &model, conversation, |route| {
         forward::openai_json(gateway, caller.clone(), route, endpoint, body.clone())
     })
-    .await?;
-    if let Some(id) = answered {
-        router::prefix_store(gateway, &caller.key, id, &tokens).await;
-    }
-    Ok(response)
+    .await
 }
 
 fn anthropic_headers(req: &HttpRequest) -> AnthropicHeaders {
@@ -234,18 +241,11 @@ async fn messages(
     let (caller, model, body) = admit(&state, &req, &body).await?;
     let gateway = &state.gateway;
     let headers = anthropic_headers(&req);
-    let tokens = router::prefix_tokens(&Value::Object(body.clone()));
-    if let Some((route, cached)) =
-        router::prefix_lookup(gateway, &caller.key, &model, &tokens).await
-    {
-        caller
-            .prefix_cached
-            .store(cached, std::sync::atomic::Ordering::Relaxed);
-        return forward::messages(gateway, caller, route, body.clone(), headers.clone()).await;
-    }
-    let mut answered: Option<i64> = None;
-    let response = router::run(gateway, &caller.key, &model, |route| {
-        answered = Some(route.id);
+    let conversation = Conversation {
+        session: caller.session.as_deref(),
+        body: &body,
+    };
+    router::run(gateway, &caller.key, &model, Some(conversation), |route| {
         forward::messages(
             gateway,
             caller.clone(),
@@ -254,11 +254,7 @@ async fn messages(
             headers.clone(),
         )
     })
-    .await?;
-    if let Some(id) = answered {
-        router::prefix_store(gateway, &caller.key, id, &tokens).await;
-    }
-    Ok(response)
+    .await
 }
 
 async fn count_tokens(
@@ -318,7 +314,7 @@ async fn multipart(
     state.gateway.check_model(&admitted.0, &model).await?;
     let caller = caller(admitted, &req, &mut Map::new());
     let gateway = &state.gateway;
-    router::run(gateway, &caller.key, &model, |route| {
+    router::run(gateway, &caller.key, &model, None, |route| {
         forward::openai_multipart(gateway, caller.clone(), route, endpoint, parts.clone())
     })
     .await

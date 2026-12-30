@@ -528,724 +528,388 @@ async fn access_is_by_model_name_whichever_deployment_was_ticked() {
     assert_eq!(b.count(), 1, "any deployment of an allowed name may answer");
 }
 
-/// The prefix matcher as a router pre-step: a hit routes to the cached
-/// deployment, a miss falls back to the weighted path, byte-identical.
-mod prefix_routing {
-    use super::*;
-    use actix_web::HttpResponse;
-    use llmtrack::gateway::router::run_with_prefix;
-    use std::sync::{Arc, Mutex};
+/// Two deployments of `gpt`, conversation affinity on, and a key.
+async fn twins<S>(app: &mut TestApp<S>, a: &Upstream, b: &Upstream) -> (i64, i64, String)
+where
+    S: Service<Request, Response = ServiceResponse, Error = actix_web::Error>,
+{
+    app.admin().await;
+    let first = deploy(app, a, "gpt", "gpt-4o", None).await;
+    let second = deploy(app, b, "gpt", "gpt-4o", None).await;
+    router(app, json!({"conversation_affinity": true})).await;
+    let key = setup(app).await;
+    (first, second, key)
+}
 
-    #[actix_web::test]
-    async fn a_hit_routes_to_the_cached_deployment_a_miss_falls_back() {
-        let (a, b) = (Upstream::start().await, Upstream::start().await);
-        let mut app = test_app().await;
-        app.admin().await;
-        let first = deploy(&mut app, &a, "gpt", "gpt-4o", None).await as i64;
-        let _second = deploy(&mut app, &b, "gpt", "gpt-4o", None).await;
-        router(
-            &mut app,
-            json!({"prefix": {"enabled": true, "max_cached_blocks": 8}}),
+/// Sends `body` to `path` and says which deployment answered.
+async fn answered_by<S>(
+    app: &mut TestApp<S>,
+    key: &str,
+    path: &str,
+    body: Value,
+    headers: &[(&str, &str)],
+) -> i64
+where
+    S: Service<Request, Response = ServiceResponse, Error = actix_web::Error>,
+{
+    let auth = format!("Bearer {key}");
+    let mut all = vec![("Authorization", auth.as_str())];
+    all.extend_from_slice(headers);
+    let (status, headers, body) = app.call_full("POST", path, Some(body), &all).await;
+    assert_eq!(status, 200, "{body}");
+    header(&headers, "x-litellm-model-id").parse().unwrap()
+}
+
+/// The conversation that opens with `opening`, `turns` replies in.
+fn conversation(opening: &str, turns: usize) -> Value {
+    let mut messages = vec![
+        json!({"role": "system", "content": "You are helpful."}),
+        json!({"role": "user", "content": opening}),
+    ];
+    for n in 0..turns {
+        messages.push(json!({"role": "assistant", "content": format!("reply {n}")}));
+        messages.push(json!({"role": "user", "content": format!("question {n}")}));
+    }
+    json!({"model": "gpt", "messages": messages})
+}
+
+const CHAT: &str = "/v1/chat/completions";
+
+async fn turn<S>(app: &mut TestApp<S>, key: &str, opening: &str, turns: usize) -> i64
+where
+    S: Service<Request, Response = ServiceResponse, Error = actix_web::Error>,
+{
+    answered_by(app, key, CHAT, conversation(opening, turns), &[]).await
+}
+
+#[actix_web::test]
+async fn a_conversation_stays_on_its_deployment_and_others_are_spread() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+
+    let mut used = std::collections::HashSet::new();
+    for n in 0..20 {
+        // Same system prompt, same first letter: still different conversations.
+        let opening = format!("Tell me about {n}");
+        let first = turn(&mut app, &key, &opening, 0).await;
+        for turns in 1..6 {
+            assert_eq!(turn(&mut app, &key, &opening, turns).await, first);
+        }
+        used.insert(first);
+    }
+    assert_eq!(used.len(), 2, "new conversations go to both deployments");
+}
+
+#[actix_web::test]
+async fn conversations_are_spread_unless_affinity_is_on() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+    router(&mut app, json!({})).await;
+    for turns in 0..40 {
+        turn(&mut app, &key, "Hello", turns).await;
+    }
+    assert!(a.count() > 0 && b.count() > 0);
+}
+
+#[actix_web::test]
+async fn a_conversation_moves_when_its_deployment_fails_and_stays_there() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (first, second, key) = twins(&mut app, &a, &b).await;
+    let pinned = turn(&mut app, &key, "Hello", 0).await;
+    let other = if pinned == first { second } else { first };
+    let path = format!("/api/models/{pinned}");
+
+    // Saving a model drops the routing cache, not where conversations live.
+    let broken = json!({"upstream_model": "fail-500"});
+    assert_eq!(app.call("PATCH", &path, Some(broken)).await.0, 200);
+    let (status, headers, _) = app
+        .call_full(
+            "POST",
+            CHAT,
+            Some(conversation("Hello", 1)),
+            &[("Authorization", &format!("Bearer {key}"))],
         )
         .await;
-        let key = setup(&mut app).await;
-        let gateway = &app.state.gateway;
+    assert_eq!(status, 200);
+    assert_eq!(header(&headers, "x-litellm-attempted-retries"), "1");
+    assert_eq!(header(&headers, "x-litellm-model-id"), other.to_string());
 
-        // Seed the prefix cache: a 4-token block maps to deployment `first`.
-        let tokens = vec![1u32, 2, 3, 4];
-        gateway.prefix_cache().lock().unwrap().set_config(
-            llmtrack::gateway::prefix::PrefixCacheConfig {
-                enabled: true,
-                max_cached_blocks: 8,
-            },
-        );
-        gateway
-            .prefix_cache()
-            .lock()
-            .unwrap()
-            .insert_prefix(&tokens, &[first as usize]);
-        assert_eq!(gateway.prefix_cache().lock().unwrap().cached_blocks(), 1);
-
-        let hit = Arc::new(Mutex::new(Vec::new()));
-        let attempt = {
-            let hit = hit.clone();
-            move |route: Arc<llmtrack::gateway::Route>| {
-                let hit = hit.clone();
-                async move {
-                    hit.lock().unwrap().push(route.id);
-                    Ok(HttpResponse::Ok().body("same-body"))
-                }
-            }
-        };
-        let ctx = gateway.authenticate(&key).await.unwrap();
-        // (a) A prefix hit routes directly to the cached deployment.
-        let resp = run_with_prefix(&gateway, &ctx, "gpt", attempt, &tokens).await;
-        assert!(resp.is_ok());
-        assert_eq!(*hit.lock().unwrap(), vec![first]);
-
-        // (b)+(c) A miss falls back to the weighted path; the body is identical.
-        let hit2 = Arc::new(Mutex::new(Vec::new()));
-        let attempt2 = {
-            let hit2 = hit2.clone();
-            move |route: Arc<llmtrack::gateway::Route>| {
-                let hit2 = hit2.clone();
-                async move {
-                    hit2.lock().unwrap().push(route.id);
-                    Ok(HttpResponse::Ok().body("same-body"))
-                }
-            }
-        };
-        let other = vec![9u32, 9, 9, 9];
-        let miss = run_with_prefix(&gateway, &ctx, "gpt", attempt2, &other)
-            .await
-            .unwrap();
-        assert!(!hit2.lock().unwrap().is_empty());
-        // (c) The hit response and the miss response are byte-identical.
-        let hit_body = actix_web::body::to_bytes(resp.unwrap().into_body())
-            .await
-            .unwrap();
-        let miss_body = actix_web::body::to_bytes(miss.into_body()).await.unwrap();
-        assert_eq!(hit_body, miss_body);
+    let fixed = json!({"upstream_model": "gpt-4o"});
+    assert_eq!(app.call("PATCH", &path, Some(fixed)).await.0, 200);
+    for turns in 2..12 {
+        assert_eq!(turn(&mut app, &key, "Hello", turns).await, other);
     }
+}
 
-    #[actix_web::test]
-    async fn a_corrupted_prefix_hash_diverges_from_the_cached_deployment() {
-        let upstream = Upstream::start().await;
-        let mut app = test_app().await;
-        app.admin().await;
-        let id = deploy(&mut app, &upstream, "gpt", "gpt-4o", None).await as i64;
-        let gateway = &app.state.gateway;
-        gateway.prefix_cache().lock().unwrap().set_config(
-            llmtrack::gateway::prefix::PrefixCacheConfig {
-                enabled: true,
-                max_cached_blocks: 8,
-            },
-        );
-        let tokens = vec![1u32, 2, 3, 4];
-        gateway
-            .prefix_cache()
-            .lock()
-            .unwrap()
-            .insert_prefix(&tokens, &[id as usize]);
-        // (e) Same length, different content: the fingerprint check breaks the match.
-        let corrupted = vec![5u32, 6, 7, 8];
-        let m = gateway
-            .prefix_cache()
-            .lock()
-            .unwrap()
-            .match_prefix(&corrupted);
-        assert_eq!(m.matched_blocks, 0);
-        assert!(m.last_hash.is_none());
+#[actix_web::test]
+async fn a_conversation_skips_its_deployment_while_it_cools_down() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+    let pinned = turn(&mut app, &key, "Hello", 0).await;
+    let path = format!("/api/models/{pinned}");
+    let limited = json!({"upstream_model": "rate-limited"});
+    assert_eq!(app.call("PATCH", &path, Some(limited)).await.0, 200);
+    // Another conversation finds out.
+    for n in 0..20 {
+        turn(&mut app, &key, &format!("other {n}"), 0).await;
     }
+    let before = a.count() + b.count();
+    assert_ne!(turn(&mut app, &key, "Hello", 1).await, pinned);
+    assert_eq!(a.count() + b.count(), before + 1, "answered at once");
+}
 
-    /// With the prefix policy enabled, the retry/cooldown/fallback chain is
-    /// byte-for-byte what it is with the policy disabled.
-    #[actix_web::test]
-    async fn the_prefix_policy_does_not_change_the_retry_cooldown_fallback_chain() {
-        let (a, b) = (Upstream::start().await, Upstream::start().await);
-        let mut app = test_app().await;
-        app.admin().await;
-        deploy(&mut app, &a, "gpt", "fail-500", Some(1)).await;
-        let healthy = deploy(&mut app, &b, "gpt", "gpt-4o", Some(0)).await;
-        router(
-            &mut app,
-            json!({"cooldown_time": 1, "prefix": {"enabled": true, "max_cached_blocks": 8}}),
-        )
-        .await;
-        let key = setup(&mut app).await;
-
-        // Retry and cooldown: identical observable behaviour to the disabled policy.
-        let (status, headers, _) = chat(&mut app, &key, "gpt").await;
+/// Weight 0 is how a deployment is drained, or kept as a spare.
+#[actix_web::test]
+async fn a_conversation_leaves_a_deployment_that_gets_no_traffic() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (first, second, key) = twins(&mut app, &a, &b).await;
+    let pinned = turn(&mut app, &key, "Hello", 0).await;
+    let other = if pinned == first { second } else { first };
+    for (id, weight) in [(pinned, 0), (other, 1)] {
+        let (status, _) = app
+            .call(
+                "PATCH",
+                &format!("/api/models/{id}"),
+                Some(json!({"weight": weight})),
+            )
+            .await;
         assert_eq!(status, 200);
-        assert_eq!(header(&headers, "x-litellm-attempted-retries"), "1");
-        assert_eq!(header(&headers, "x-litellm-model-id"), healthy.to_string());
-        for _ in 0..9 {
-            assert_eq!(chat(&mut app, &key, "gpt").await.0, 200);
+    }
+    assert_eq!(turn(&mut app, &key, "Hello", 1).await, other);
+}
+
+#[actix_web::test]
+async fn a_deleted_deployment_lets_its_conversations_go() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+    let pinned = turn(&mut app, &key, "Hello", 0).await;
+    let (status, _) = app
+        .call("DELETE", &format!("/api/models/{pinned}"), None)
+        .await;
+    assert!(status < 300);
+    assert_ne!(turn(&mut app, &key, "Hello", 1).await, pinned);
+}
+
+#[actix_web::test]
+async fn a_session_id_names_the_conversation() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+    for name in [
+        "x-litellm-session-id",
+        "x-claude-code-session-id",
+        "x-session-id",
+        "session-id",
+    ] {
+        let mut used = std::collections::HashSet::new();
+        for n in 0..12 {
+            let body = conversation(&format!("{name} {n}"), 0);
+            used.insert(answered_by(&mut app, &key, CHAT, body, &[(name, "s-1")]).await);
         }
-        // The first request misses and retries `a` once; every later identical
-        // request hits the prefix cache and routes straight to `b`, so `a` is
-        // touched exactly once and `b` answers all ten.
-        assert_eq!(a.count(), 1);
-        assert_eq!(b.count(), 10);
-
-        // Fallback: the fallback chain still takes over when the primary keeps failing.
-        let upstream = Upstream::start().await;
-        deploy(&mut app, &upstream, "primary", "fail-500", None).await;
-        deploy(&mut app, &upstream, "backup", "gpt-4o", None).await;
-        router(
-            &mut app,
-            json!({
-                "num_retries": 0,
-                "fallbacks": [{"primary": ["backup"]}],
-                "prefix": {"enabled": true, "max_cached_blocks": 8},
-            }),
-        )
-        .await;
-        let (status, headers, body) = chat(&mut app, &key, "primary").await;
-        assert_eq!(status, 200, "{body}");
-        assert_eq!(header(&headers, "x-litellm-attempted-fallbacks"), "1");
-        assert_eq!(header(&headers, "x-litellm-model-group"), "backup");
+        assert_eq!(used.len(), 1, "{name}");
     }
-
-    /// (b) Dispatch routes to the correct deployment based on the matched
-    /// `block_id`: a request whose prefix belongs to one deployment hits that
-    /// one, never the other.
-    #[actix_web::test]
-    async fn dispatch_routes_to_the_deployment_whose_block_id_matched() {
-        let (a, b) = (Upstream::start().await, Upstream::start().await);
-        let mut app = test_app().await;
-        app.admin().await;
-        let first = deploy(&mut app, &a, "gpt", "gpt-4o", None).await as i64;
-        let second = deploy(&mut app, &b, "gpt", "gpt-4o", None).await as i64;
-        router(
-            &mut app,
-            json!({"prefix": {"enabled": true, "max_cached_blocks": 8}}),
-        )
-        .await;
-        let key = setup(&mut app).await;
-        let gateway = &app.state.gateway;
-        gateway.prefix_cache().lock().unwrap().set_config(
-            llmtrack::gateway::prefix::PrefixCacheConfig {
-                enabled: true,
-                max_cached_blocks: 8,
-            },
-        );
-        // Two deployments hold distinct prefixes; each block maps to its owner.
-        gateway
-            .prefix_cache()
-            .lock()
-            .unwrap()
-            .insert_prefix(&[1u32, 2, 3, 4], &[first as usize]);
-        gateway
-            .prefix_cache()
-            .lock()
-            .unwrap()
-            .insert_prefix(&[5u32, 6, 7, 8], &[second as usize]);
-
-        let hit = Arc::new(Mutex::new(Vec::new()));
-        let attempt = {
-            let hit = hit.clone();
-            move |route: Arc<llmtrack::gateway::Route>| {
-                let hit = hit.clone();
-                async move {
-                    hit.lock().unwrap().push(route.id);
-                    Ok(HttpResponse::Ok().body("same-body"))
-                }
-            }
-        };
-        let ctx = gateway.authenticate(&key).await.unwrap();
-        // A request matching the first deployment's prefix dispatches to it.
-        run_with_prefix(&gateway, &ctx, "gpt", attempt, &[1u32, 2, 3, 4])
-            .await
-            .unwrap();
-        assert_eq!(*hit.lock().unwrap(), vec![first]);
-
-        // A request matching the second deployment's prefix dispatches to it.
-        let hit2 = Arc::new(Mutex::new(Vec::new()));
-        let attempt2 = {
-            let hit2 = hit2.clone();
-            move |route: Arc<llmtrack::gateway::Route>| {
-                let hit2 = hit2.clone();
-                async move {
-                    hit2.lock().unwrap().push(route.id);
-                    Ok(HttpResponse::Ok().body("same-body"))
-                }
-            }
-        };
-        run_with_prefix(&gateway, &ctx, "gpt", attempt2, &[5u32, 6, 7, 8])
-            .await
-            .unwrap();
-        assert_eq!(*hit2.lock().unwrap(), vec![second]);
-    }
-
-    // ── Requirement 1: per-key prefix isolation (request path) ──
-
-    /// POSITIVE — `per_key=true`: key A's cached prefix does NOT route key B
-    /// to A's deployment. B falls through to the weighted path.
-    #[actix_web::test]
-    async fn per_key_isolates_one_key_from_another() {
-        let (a, b) = (Upstream::start().await, Upstream::start().await);
-        let mut app = test_app().await;
-        app.admin().await;
-        let first = deploy(&mut app, &a, "gpt", "gpt-4o", Some(0)).await as i64;
-        let second = deploy(&mut app, &b, "gpt", "gpt-4o", Some(1)).await as i64;
-        router(
-            &mut app,
-            json!({"prefix": {"enabled": true, "max_cached_blocks": 8, "per_key": true}}),
-        )
-        .await;
-        let key_a = setup(&mut app).await;
-        let key_b = setup(&mut app).await;
-        let gateway = &app.state.gateway;
-        gateway.prefix_cache().lock().unwrap().set_config(
-            llmtrack::gateway::prefix::PrefixCacheConfig {
-                enabled: true,
-                max_cached_blocks: 8,
-            },
-        );
-        let ctx_a = gateway.authenticate(&key_a).await.unwrap();
-        let tokens = vec![1u32, 2, 3, 4];
-        // Key A caches `first` under its own key_id seed.
-        gateway
-            .prefix_cache()
-            .lock()
-            .unwrap()
-            .insert_prefix_with_seed(
-                &tokens,
-                &[first as usize],
-                Some(ctx_a.key_id as u64),
-                Some(0),
-            );
-
-        let hit = Arc::new(Mutex::new(Vec::new()));
-        let attempt = {
-            let hit = hit.clone();
-            move |route: Arc<llmtrack::gateway::Route>| {
-                let hit = hit.clone();
-                async move {
-                    hit.lock().unwrap().push(route.id);
-                    Ok(HttpResponse::Ok().body("x"))
-                }
-            }
-        };
-        // Key B (a different seed) does not match A's cached deployment.
-        let ctx_b = gateway.authenticate(&key_b).await.unwrap();
-        run_with_prefix(&gateway, &ctx_b, "gpt", attempt, &tokens)
-            .await
-            .unwrap();
-        // B goes to the weighted path → `second` (weight 1), never `first`.
-        assert_eq!(*hit.lock().unwrap(), vec![second]);
-    }
-
-    /// NEGATIVE — `per_key=false`: the same tokens DO share the cache across
-    /// keys. Key B matches A's unseeded insert and routes to A's deployment.
-    #[actix_web::test]
-    async fn the_shared_cache_matches_across_keys_when_per_key_is_off() {
-        let (a, b) = (Upstream::start().await, Upstream::start().await);
-        let mut app = test_app().await;
-        app.admin().await;
-        let first = deploy(&mut app, &a, "gpt", "gpt-4o", Some(0)).await as i64;
-        let _second = deploy(&mut app, &b, "gpt", "gpt-4o", Some(1)).await as i64;
-        router(
-            &mut app,
-            json!({"prefix": {"enabled": true, "max_cached_blocks": 8, "per_key": false}}),
-        )
-        .await;
-        let _key_a = setup(&mut app).await;
-        let key_b = setup(&mut app).await;
-        let gateway = &app.state.gateway;
-        gateway.prefix_cache().lock().unwrap().set_config(
-            llmtrack::gateway::prefix::PrefixCacheConfig {
-                enabled: true,
-                max_cached_blocks: 8,
-            },
-        );
-        let tokens = vec![1u32, 2, 3, 4];
-        // Key A caches `first` without a seed: the cache is shared.
-        gateway
-            .prefix_cache()
-            .lock()
-            .unwrap()
-            .insert_prefix(&tokens, &[first as usize]);
-
-        let hit = Arc::new(Mutex::new(Vec::new()));
-        let attempt = {
-            let hit = hit.clone();
-            move |route: Arc<llmtrack::gateway::Route>| {
-                let hit = hit.clone();
-                async move {
-                    hit.lock().unwrap().push(route.id);
-                    Ok(HttpResponse::Ok().body("x"))
-                }
-            }
-        };
-        // Key B matches the shared cache and routes directly to `first`.
-        let ctx_b = gateway.authenticate(&key_b).await.unwrap();
-        run_with_prefix(&gateway, &ctx_b, "gpt", attempt, &tokens)
-            .await
-            .unwrap();
-        assert_eq!(*hit.lock().unwrap(), vec![first]);
-    }
-
-    // ── Requirement 2: prefix hit routes to the cached deployment ──
-
-    /// POSITIVE — a hit returns the matched deployment, directly and without
-    /// a retry.
-    #[actix_web::test]
-    async fn a_prefix_hit_returns_the_matched_deployment() {
-        let (a, b) = (Upstream::start().await, Upstream::start().await);
-        let mut app = test_app().await;
-        app.admin().await;
-        let first = deploy(&mut app, &a, "gpt", "gpt-4o", None).await as i64;
-        let _second = deploy(&mut app, &b, "gpt", "gpt-4o", None).await;
-        router(
-            &mut app,
-            json!({"prefix": {"enabled": true, "max_cached_blocks": 8}}),
-        )
-        .await;
-        let key = setup(&mut app).await;
-        let gateway = &app.state.gateway;
-        gateway.prefix_cache().lock().unwrap().set_config(
-            llmtrack::gateway::prefix::PrefixCacheConfig {
-                enabled: true,
-                max_cached_blocks: 8,
-            },
-        );
-        let tokens = vec![1u32, 2, 3, 4];
-        gateway
-            .prefix_cache()
-            .lock()
-            .unwrap()
-            .insert_prefix(&tokens, &[first as usize]);
-
-        let hit = Arc::new(Mutex::new(Vec::new()));
-        let attempt = {
-            let hit = hit.clone();
-            move |route: Arc<llmtrack::gateway::Route>| {
-                let hit = hit.clone();
-                async move {
-                    hit.lock().unwrap().push(route.id);
-                    Ok(HttpResponse::Ok().body("x"))
-                }
-            }
-        };
-        let ctx = gateway.authenticate(&key).await.unwrap();
-        run_with_prefix(&gateway, &ctx, "gpt", attempt, &tokens)
-            .await
-            .unwrap();
-        assert_eq!(*hit.lock().unwrap(), vec![first]);
-    }
-
-    /// NEGATIVE — a corrupted hash diverges: the same length with different
-    /// content matches nothing, so there is no deployment to route to.
-    #[actix_web::test]
-    async fn a_corrupted_prefix_hash_matches_nothing() {
-        let upstream = Upstream::start().await;
-        let mut app = test_app().await;
-        app.admin().await;
-        let id = deploy(&mut app, &upstream, "gpt", "gpt-4o", None).await as i64;
-        let gateway = &app.state.gateway;
-        gateway.prefix_cache().lock().unwrap().set_config(
-            llmtrack::gateway::prefix::PrefixCacheConfig {
-                enabled: true,
-                max_cached_blocks: 8,
-            },
-        );
-        gateway
-            .prefix_cache()
-            .lock()
-            .unwrap()
-            .insert_prefix(&[1u32, 2, 3, 4], &[id as usize]);
-        let m = gateway
-            .prefix_cache()
-            .lock()
-            .unwrap()
-            .match_prefix(&[5u32, 6, 7, 8]);
-        assert_eq!(m.matched_blocks, 0);
-        assert!(m.last_hash.is_none());
-    }
-
-    // ── Requirement 3: prefix miss falls back to weighted shuffle ──
-
-    /// POSITIVE — a miss returns the weighted path's response, byte-identical
-    /// to a direct weighted call.
-    #[actix_web::test]
-    async fn a_prefix_miss_returns_the_weighted_path_response() {
-        let (a, b) = (Upstream::start().await, Upstream::start().await);
-        let mut app = test_app().await;
-        app.admin().await;
-        let first = deploy(&mut app, &a, "gpt", "gpt-4o", Some(1)).await as i64;
-        let _second = deploy(&mut app, &b, "gpt", "gpt-4o", Some(0)).await;
-        router(
-            &mut app,
-            json!({"prefix": {"enabled": true, "max_cached_blocks": 8}}),
-        )
-        .await;
-        let key = setup(&mut app).await;
-        let gateway = &app.state.gateway;
-        // No prefix is cached: every request misses.
-        gateway.prefix_cache().lock().unwrap().set_config(
-            llmtrack::gateway::prefix::PrefixCacheConfig {
-                enabled: true,
-                max_cached_blocks: 8,
-            },
-        );
-        assert_eq!(gateway.prefix_cache().lock().unwrap().cached_blocks(), 0);
-
-        let hit = Arc::new(Mutex::new(Vec::new()));
-        let attempt = {
-            let hit = hit.clone();
-            move |route: Arc<llmtrack::gateway::Route>| {
-                let hit = hit.clone();
-                async move {
-                    hit.lock().unwrap().push(route.id);
-                    Ok(HttpResponse::Ok().body("weighted"))
-                }
-            }
-        };
-        let ctx = gateway.authenticate(&key).await.unwrap();
-        let resp = run_with_prefix(&gateway, &ctx, "gpt", attempt, &[9u32, 9, 9, 9])
-            .await
-            .unwrap();
-        let body = actix_web::body::to_bytes(resp.into_body()).await.unwrap();
-        assert_eq!(*hit.lock().unwrap(), vec![first]);
-        assert_eq!(body, "weighted");
-    }
-
-    /// NEGATIVE — the miss does NOT short-circuit to a random deployment: with
-    /// a zero-weight twin, the weighted path is deterministic, never random.
-    #[actix_web::test]
-    async fn a_prefix_miss_does_not_short_circuit_to_a_random_deployment() {
-        let (a, b) = (Upstream::start().await, Upstream::start().await);
-        let mut app = test_app().await;
-        app.admin().await;
-        let first = deploy(&mut app, &a, "gpt", "gpt-4o", Some(1)).await as i64;
-        let second = deploy(&mut app, &b, "gpt", "gpt-4o", Some(0)).await as i64;
-        router(
-            &mut app,
-            json!({"prefix": {"enabled": true, "max_cached_blocks": 8}}),
-        )
-        .await;
-        let key = setup(&mut app).await;
-        let gateway = &app.state.gateway;
-        gateway.prefix_cache().lock().unwrap().set_config(
-            llmtrack::gateway::prefix::PrefixCacheConfig {
-                enabled: true,
-                max_cached_blocks: 8,
-            },
-        );
-
-        let hit = Arc::new(Mutex::new(Vec::new()));
-        let attempt = {
-            let hit = hit.clone();
-            move |route: Arc<llmtrack::gateway::Route>| {
-                let hit = hit.clone();
-                async move {
-                    hit.lock().unwrap().push(route.id);
-                    Ok(HttpResponse::Ok().body("x"))
-                }
-            }
-        };
-        let ctx = gateway.authenticate(&key).await.unwrap();
-        for _ in 0..10 {
-            run_with_prefix(&gateway, &ctx, "gpt", attempt.clone(), &[9u32, 9, 9, 9])
-                .await
-                .unwrap();
+    for field in ["metadata", "litellm_metadata"] {
+        let mut used = std::collections::HashSet::new();
+        for n in 0..12 {
+            let mut body = conversation(&format!("{field} {n}"), 0);
+            body[field] = json!({"session_id": "s-2"});
+            used.insert(answered_by(&mut app, &key, CHAT, body, &[]).await);
         }
-        // Every miss goes to the weighted pick (`first`), never `second`.
-        assert_eq!(*hit.lock().unwrap(), vec![first; 10]);
-        assert!(!hit.lock().unwrap().contains(&second));
+        assert_eq!(used.len(), 1, "{field}");
     }
-
-    // ── Requirement 6 (negative): settings validation rejects the bound ──
-
-    /// NEGATIVE — `max_cached_blocks > 1_000_000` is rejected with a
-    /// field-tagged error naming `prefix`.
-    #[actix_web::test]
-    async fn max_cached_blocks_above_the_bound_is_rejected_with_a_field_tag() {
-        let upstream = Upstream::start().await;
-        let mut app = test_app().await;
-        app.admin().await;
-        deploy(&mut app, &upstream, "gpt", "gpt-4o", None).await;
-        let (status, body) = app
-            .call(
-                "PUT",
-                "/api/router-settings",
-                Some(json!({"prefix": {"enabled": true, "max_cached_blocks": 1_000_001}})),
-            )
-            .await;
-        assert_eq!(status, 400);
-        assert_eq!(body["error"]["fields"][0]["field"], "prefix");
+    // One opening, many sessions: a template is not one conversation.
+    let mut used = std::collections::HashSet::new();
+    for n in 0..30 {
+        let id = format!("many-{n}");
+        let body = conversation("Summarise this", 0);
+        let headers = [("x-litellm-session-id", id.as_str())];
+        used.insert(answered_by(&mut app, &key, CHAT, body, &headers).await);
     }
+    assert_eq!(used.len(), 2);
+}
 
-    // ── Requirement 7: cache invalidation ──
-
-    /// POSITIVE — `invalidate` clears the prefix cache; a later match falls
-    /// through to zero. NEGATIVE — the spend counters survive the same
-    /// invalidation.
-    #[actix_web::test]
-    async fn invalidate_clears_the_prefix_cache_and_keeps_spend() {
-        let upstream = Upstream::start().await;
-        let mut app = test_app().await;
-        app.admin().await;
-        deploy(&mut app, &upstream, "gpt", "gpt-4o", None).await;
+#[actix_web::test]
+async fn two_keys_do_not_share_a_conversation() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, _) = twins(&mut app, &a, &b).await;
+    let mut used = std::collections::HashSet::new();
+    for _ in 0..30 {
         let key = setup(&mut app).await;
-        app.state.gateway.prefix_cache().lock().unwrap().set_config(
-            llmtrack::gateway::prefix::PrefixCacheConfig {
-                enabled: true,
-                max_cached_blocks: 8,
-            },
-        );
-        app.state
-            .gateway
-            .prefix_cache()
-            .lock()
-            .unwrap()
-            .insert_prefix(&[1u32, 2, 3, 4], &[10]);
-        assert_eq!(
-            app.state
-                .gateway
-                .prefix_cache()
-                .lock()
-                .unwrap()
-                .cached_blocks(),
-            1
-        );
-
-        // A real request charges the live spend counter.
-        assert_eq!(chat(&mut app, &key, "gpt").await.0, 200);
-        let gateway = &app.state.gateway;
-        gateway.flush().await;
-        let ctx = gateway.authenticate(&key).await.unwrap();
-        let spend_before = ctx.spend_nanos();
-        assert!(spend_before > 0, "the request charged spend");
-
-        gateway.invalidate();
-        // Positive: the prefix cache is empty.
-        assert_eq!(gateway.prefix_cache().lock().unwrap().cached_blocks(), 0);
-        assert_eq!(
-            gateway
-                .prefix_cache()
-                .lock()
-                .unwrap()
-                .match_prefix(&[1u32, 2, 3, 4])
-                .matched_blocks,
-            0
-        );
-        // Negative: the spend counter is unchanged.
-        let ctx2 = gateway.authenticate(&key).await.unwrap();
-        assert_eq!(ctx2.spend_nanos(), spend_before);
+        used.insert(turn(&mut app, &key, "Hello", 0).await);
     }
+    assert_eq!(used.len(), 2);
+}
 
-    // ── Requirement 8: opt-in ──
+#[actix_web::test]
+async fn every_conversation_endpoint_keeps_its_deployment() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+    let key_id = app.call("GET", "/api/keys", None).await.1["data"][0]["id"].clone();
+    let history = |turns: usize| conversation("Hello", turns)["messages"].clone();
 
-    /// POSITIVE — a disabled policy leaves the weighted path unchanged: with
-    /// no prefix setting, traffic follows the weights exactly.
-    #[actix_web::test]
-    async fn a_disabled_policy_leaves_the_weighted_path_unchanged() {
-        let (a, b) = (Upstream::start().await, Upstream::start().await);
-        let mut app = test_app().await;
-        app.admin().await;
-        let first = deploy(&mut app, &a, "gpt", "gpt-4o", Some(5)).await as i64;
-        let _second = deploy(&mut app, &b, "gpt", "gpt-4o", Some(0)).await;
-        // No `prefix` field at all: the policy is off.
-        router(&mut app, json!({"num_retries": 0})).await;
-        let key = setup(&mut app).await;
-        for _ in 0..10 {
-            let (status, headers, _) = chat(&mut app, &key, "gpt").await;
-            assert_eq!(status, 200);
-            assert_eq!(header(&headers, "x-litellm-model-id"), first.to_string());
-        }
-        assert_eq!(a.count(), 10);
-        assert_eq!(b.count(), 0);
+    let mut playground = std::collections::HashSet::new();
+    let mut messages = std::collections::HashSet::new();
+    let mut responses = std::collections::HashSet::new();
+    for turns in 0..12 {
+        let chat = json!({"key_id": key_id, "model": "gpt", "messages": history(turns)});
+        playground.insert(answered_by(&mut app, &key, "/api/playground/chat", chat, &[]).await);
+
+        let turns_only = history(turns).as_array().unwrap()[1..].to_vec();
+        let body = json!({"model": "gpt", "max_tokens": 9, "system": "You are helpful.",
+                          "messages": turns_only});
+        messages.insert(answered_by(&mut app, &key, "/v1/messages", body, &[]).await);
+
+        // The first turn is usually a bare string, the next ones a list.
+        let input = if turns == 0 {
+            json!("Hi there")
+        } else {
+            json!([{"role": "user", "content": [{"type": "input_text", "text": "Hi there"}]},
+                   {"role": "user", "content": format!("question {turns}")}])
+        };
+        let body = json!({"model": "gpt", "input": input});
+        responses.insert(answered_by(&mut app, &key, "/v1/responses", body, &[]).await);
     }
+    assert_eq!(playground.len(), 1, "playground");
+    assert_eq!(messages.len(), 1, "messages");
+    assert_eq!(responses.len(), 1, "responses");
 
-    /// NEGATIVE — enabling the policy does NOT change the retry/cooldown/
-    /// fallback chain: the observable behaviour is identical to disabled.
-    #[actix_web::test]
-    async fn enabling_the_policy_does_not_change_the_retry_cooldown_fallback_chain() {
-        let (a, b) = (Upstream::start().await, Upstream::start().await);
-        let mut app = test_app().await;
-        app.admin().await;
-        deploy(&mut app, &a, "gpt", "fail-500", Some(1)).await;
-        let healthy = deploy(&mut app, &b, "gpt", "gpt-4o", Some(0)).await;
-        router(
-            &mut app,
-            json!({"cooldown_time": 1, "prefix": {"enabled": true, "max_cached_blocks": 8}}),
-        )
-        .await;
-        let key = setup(&mut app).await;
+    let mut embeddings = std::collections::HashSet::new();
+    for _ in 0..30 {
+        let body = json!({"model": "gpt", "input": "Hello"});
+        embeddings.insert(answered_by(&mut app, &key, "/v1/embeddings", body, &[]).await);
+    }
+    assert_eq!(embeddings.len(), 2, "embeddings are not conversations");
+}
 
-        // Retry + cooldown: identical to the disabled policy.
-        let (status, headers, _) = chat(&mut app, &key, "gpt").await;
+#[actix_web::test]
+async fn a_streamed_conversation_keeps_its_deployment() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+    let auth = format!("Bearer {key}");
+    for turns in 0..12 {
+        let mut body = conversation("Hello", turns);
+        body["stream"] = json!(true);
+        let (status, _) = app.call_text(CHAT, body, &[("Authorization", &auth)]).await;
         assert_eq!(status, 200);
-        assert_eq!(header(&headers, "x-litellm-attempted-retries"), "1");
-        assert_eq!(header(&headers, "x-litellm-model-id"), healthy.to_string());
-        for _ in 0..9 {
-            assert_eq!(chat(&mut app, &key, "gpt").await.0, 200);
+    }
+    assert_eq!(a.count().max(b.count()), 12);
+}
+
+#[actix_web::test]
+async fn a_fallback_model_keeps_the_conversation_too() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+    let broken = Upstream::start().await;
+    deploy(&mut app, &broken, "primary", "fail-500", None).await;
+    router(
+        &mut app,
+        json!({"num_retries": 0, "conversation_affinity": true,
+               "fallbacks": [{"primary": ["gpt"]}]}),
+    )
+    .await;
+    let mut used = std::collections::HashSet::new();
+    for turns in 0..12 {
+        let mut body = conversation("Hello", turns);
+        body["model"] = json!("primary");
+        used.insert(answered_by(&mut app, &key, CHAT, body, &[]).await);
+    }
+    assert_eq!(used.len(), 1);
+}
+
+/// Few-shot prompts and templates open alike but are not one conversation.
+#[actix_web::test]
+async fn requests_that_only_open_alike_are_spread() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+    let mut used = std::collections::HashSet::new();
+    for n in 0..30 {
+        let mut body = conversation("An example", 1);
+        body["messages"][3]["content"] = json!(format!("The real question, {n}"));
+        used.insert(answered_by(&mut app, &key, CHAT, body, &[]).await);
+    }
+    assert_eq!(used.len(), 2);
+}
+
+/// Clients drop reasoning from old turns and edit the last message.
+#[actix_web::test]
+async fn a_conversation_is_found_by_the_turns_it_still_has() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    let (_, _, key) = twins(&mut app, &a, &b).await;
+    for n in 0..10 {
+        let opening = format!("Hello {n}");
+        let first = turn(&mut app, &key, &opening, 0).await;
+        assert_eq!(turn(&mut app, &key, &opening, 1).await, first);
+        let mut edited = conversation(&opening, 2);
+        edited["messages"][3]["content"] = json!("changed my mind");
+        assert_eq!(answered_by(&mut app, &key, CHAT, edited, &[]).await, first);
+    }
+}
+
+/// A stored response only exists where it was made, so this needs no setting.
+#[actix_web::test]
+async fn a_response_is_continued_where_it_was_made() {
+    let (a, b) = (Upstream::start().await, Upstream::start().await);
+    let mut app = test_app().await;
+    app.admin().await;
+    for upstream in [&a, &b] {
+        let model = json!({"name": "gpt", "provider": "openai", "upstream_model": "gpt-4o",
+                           "api_base": upstream.base, "api_key": "sk-test"});
+        assert_eq!(app.call("POST", "/api/models", Some(model)).await.0, 201);
+    }
+    let key = setup(&mut app).await;
+    let auth = format!("Bearer {key}");
+    let mut used = std::collections::HashSet::new();
+    for n in 0..24 {
+        let id = format!("resp_{n}");
+        let (before_a, before_b) = (a.count(), b.count());
+        let (status, _) = app
+            .call_text(
+                "/v1/responses",
+                json!({"model": "gpt", "input": "Hi", "stream": n % 2 == 0,
+                       "metadata": {"reply_id": id}}),
+                &[("Authorization", &auth)],
+            )
+            .await;
+        assert_eq!(status, 200);
+        let on_a = a.count() > before_a;
+        used.insert(on_a);
+        let next = json!({"model": "gpt", "input": "And?", "previous_response_id": id});
+        answered_by(&mut app, &key, "/v1/responses", next, &[]).await;
+        assert_eq!(
+            (a.count() - before_a, b.count() - before_b),
+            if on_a { (2, 0) } else { (0, 2) }
+        );
+    }
+    assert_eq!(used.len(), 2);
+}
+
+/// Another replica, or this one restarted, sends a session to the same place.
+#[actix_web::test]
+async fn a_session_needs_no_memory() {
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let (a, b) = (Upstream::start().await, Upstream::start().await);
+        let mut app = test_app().await;
+        let (_, _, key) = twins(&mut app, &a, &b).await;
+        let mut run = Vec::new();
+        for n in 0..20 {
+            let id = format!("session-{n}");
+            let headers = [("x-litellm-session-id", id.as_str())];
+            run.push(answered_by(&mut app, &key, CHAT, conversation("Hi", 0), &headers).await);
         }
-        // The first request misses and retries `a` once; every later identical
-        // request hits the prefix cache and routes straight to `b`, so `a` is
-        // touched exactly once and `b` answers all ten.
-        assert_eq!(a.count(), 1);
-        assert_eq!(b.count(), 10);
-
-        // Fallback: the chain still takes over.
-        let upstream = Upstream::start().await;
-        deploy(&mut app, &upstream, "primary", "fail-500", None).await;
-        deploy(&mut app, &upstream, "backup", "gpt-4o", None).await;
-        router(
-            &mut app,
-            json!({
-                "num_retries": 0,
-                "fallbacks": [{"primary": ["backup"]}],
-                "prefix": {"enabled": true, "max_cached_blocks": 8},
-            }),
-        )
-        .await;
-        let (status, headers, body) = chat(&mut app, &key, "primary").await;
-        assert_eq!(status, 200, "{body}");
-        assert_eq!(header(&headers, "x-litellm-attempted-fallbacks"), "1");
-        assert_eq!(header(&headers, "x-litellm-model-group"), "backup");
+        runs.push(run);
     }
-    /// G7: the upper bound on `max_cached_blocks` is enforced with a
-    /// field-tagged error, not a generic one.
-    #[actix_web::test]
-    async fn the_bound_on_max_cached_blocks_is_a_field_tagged_validation_error() {
-        let mut app = test_app().await;
-        app.admin().await;
-        let (status, body) = app
-            .call(
-                "PUT",
-                "/api/router-settings",
-                Some(json!({"prefix": {"enabled": true, "max_cached_blocks": 1_000_001}})),
-            )
-            .await;
-        assert_ne!(status, 200, "{body}");
-        let fields = body["error"]["fields"].as_array().unwrap();
-        assert_eq!(fields.len(), 1);
-        assert_eq!(fields[0]["field"], "prefix");
-        assert_eq!(fields[0]["code"], "invalid");
-        // The bound itself is accepted: exactly at the limit, it round-trips.
-        let (status, body) = app
-            .call(
-                "PUT",
-                "/api/router-settings",
-                Some(json!({"prefix": {"enabled": true, "max_cached_blocks": 1_000_000}})),
-            )
-            .await;
-        assert_eq!(status, 200, "{body}");
-        assert_eq!(body["prefix"]["max_cached_blocks"], 1_000_000);
-    }
-
-    /// G10/G12/G14, end to end over the real HTTP path: a first request misses
-    /// and stores the prefix; a second identical request hits, and its
-    /// `request_logs` row carries `cached_tokens` > 0.
-    #[actix_web::test]
-    async fn a_hit_produces_a_cached_tokens_delta_in_the_request_log() {
-        let upstream = Upstream::start().await;
-        let mut app = test_app().await;
-        app.admin().await;
-        deploy(&mut app, &upstream, "gpt", "gpt-4o", None).await;
-        router(
-            &mut app,
-            json!({"prefix": {"enabled": true, "max_cached_blocks": 8}}),
-        )
-        .await;
-        let key = setup(&mut app).await;
-
-        assert_eq!(chat(&mut app, &key, "gpt").await.0, 200);
-        assert_eq!(chat(&mut app, &key, "gpt").await.0, 200);
-        app.state.gateway.flush().await;
-
-        let rows: Vec<(i64,)> = sqlx::query_as(
-            "SELECT cached_tokens FROM request_logs ORDER BY created_at ASC, rowid ASC",
-        )
-        .fetch_all(&app.db.pool)
-        .await
-        .unwrap();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].0, 0, "the miss carries no cache delta");
-        assert!(rows[1].0 > 0, "the hit carries a cached_tokens delta");
-    }
+    assert_eq!(runs[0], runs[1]);
 }

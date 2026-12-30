@@ -258,7 +258,9 @@ async fn openai_responses(req: HttpRequest, body: web::Json<Value>) -> HttpRespo
     capture(&req, &body);
     let usage = json!({"input_tokens": 10, "output_tokens": 20, "total_tokens": 30,
         "input_tokens_details": {"cached_tokens": 4}, "output_tokens_details": {"reasoning_tokens": 5}});
-    let response = json!({"id": "resp_1", "object": "response", "status": "completed", "model": body["model"],
+    // `metadata.reply_id` names the reply, to tell several apart.
+    let id = body["metadata"]["reply_id"].as_str().unwrap_or("resp_1");
+    let response = json!({"id": id, "object": "response", "status": "completed", "model": body["model"],
         "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Hello world"}]}],
         "usage": usage});
     if body["stream"] == true {
@@ -266,7 +268,7 @@ async fn openai_responses(req: HttpRequest, body: web::Json<Value>) -> HttpRespo
         for (kind, data) in [
             (
                 "response.created",
-                json!({"type": "response.created", "response": {"id": "resp_1", "status": "in_progress"}}),
+                json!({"type": "response.created", "response": {"id": id, "status": "in_progress"}}),
             ),
             (
                 "response.output_text.delta",
