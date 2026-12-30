@@ -9,14 +9,14 @@ use crate::gateway::providers;
 use crate::models::list::{ListQuery, Paged};
 use crate::models::llm_model::{
     CreateModelRequest, LlmModel, ModelListQuery, ModelResponse, PricingSource, PricingUsd,
-    TestModelRequest, UpdateModelRequest, PRICING_MODES,
+    TestModelRequest, UpdateModelRequest, MODEL_MODES, PRICING_MODES,
 };
 use crate::models::required_name;
 
 macro_rules! columns {
     () => {
         "id, name, provider, upstream_model, api_base, api_version, api_key_encrypted, \
-         catalog_key, pricing, is_active, created_at, weight, pricing_mode"
+         catalog_key, pricing, is_active, created_at, weight, pricing_mode, mode"
     };
 }
 
@@ -33,6 +33,7 @@ struct Fields {
     is_active: bool,
     weight: Option<i64>,
     pricing_mode: String,
+    mode: Option<String>,
 }
 
 pub async fn list(pool: &DbPool) -> AppResult<Vec<LlmModel>> {
@@ -98,7 +99,7 @@ pub async fn page(
     let rows = sqlx::query_as::<_, ModelPageRow>(sqlx::AssertSqlSafe(format!(
         "SELECT m.id, m.name, m.provider, m.upstream_model, m.api_base, m.api_version,
                 m.api_key_encrypted, m.catalog_key, m.pricing, m.is_active, m.created_at,
-                m.weight, m.pricing_mode,
+                m.weight, m.pricing_mode, m.mode,
                 (SELECT COUNT(*) FROM models d WHERE d.name = m.name) AS deployments
          FROM models m {WHERE} ORDER BY {order} LIMIT $4 OFFSET $5"
     )))
@@ -150,6 +151,7 @@ pub fn to_response(model: LlmModel, catalog: &Catalog) -> ModelResponse {
         pricing: pricing.as_ref().map(PricingUsd::from),
         pricing_source,
         pricing_mode: model.pricing_mode.clone(),
+        mode: model.mode,
         id: model.id,
         name: model.name,
         provider: model.provider,
@@ -202,6 +204,19 @@ fn pricing_mode(mode: &str, has_rates: bool) -> AppResult<String> {
     Ok(mode.to_string())
 }
 
+/// What kind of model it is; blank follows the price list.
+fn validate_mode(mode: Option<&str>) -> AppResult<Option<String>> {
+    let mode = mode.map(str::trim).filter(|m| !m.is_empty());
+    if mode.is_some_and(|m| !MODEL_MODES.contains(&m)) {
+        return Err(AppError::Validation(format!(
+            "mode must be one of {}",
+            MODEL_MODES.join(", ")
+        ))
+        .with_field("mode", FieldErrorCode::Invalid));
+    }
+    Ok(mode.map(String::from))
+}
+
 fn pricing_json(pricing: Option<&PricingUsd>) -> AppResult<Option<String>> {
     pricing
         .map(|p| {
@@ -235,6 +250,7 @@ pub async fn create(
         is_active: true,
         weight: validate_weight(req.weight)?,
         pricing_mode: String::new(),
+        mode: validate_mode(req.mode.as_deref())?,
     };
     let fields = Fields {
         pricing_mode: pricing_mode(
@@ -252,8 +268,8 @@ pub async fn create(
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO models (name, provider, upstream_model, api_base, api_key_encrypted,
                              catalog_key, pricing, is_active, created_at, api_version, weight,
-                             pricing_mode)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
+                             pricing_mode, mode)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id",
     )
     .bind(&fields.name)
     .bind(&fields.provider)
@@ -267,6 +283,7 @@ pub async fn create(
     .bind(&fields.api_version)
     .bind(fields.weight)
     .bind(&fields.pricing_mode)
+    .bind(&fields.mode)
     .fetch_one(pool)
     .await?;
     require(pool, id).await
@@ -327,6 +344,10 @@ pub async fn update(
             None => current.weight,
         },
         pricing_mode: String::new(),
+        mode: match &req.mode {
+            Some(mode) => validate_mode(mode.as_deref())?,
+            None => current.mode,
+        },
     };
     let mode = match (&req.pricing_mode, &req.pricing) {
         (Some(mode), _) => mode.as_str(),
@@ -341,7 +362,8 @@ pub async fn update(
     sqlx::query(
         "UPDATE models SET name = $1, provider = $2, upstream_model = $3, api_base = $4,
                 api_key_encrypted = $5, catalog_key = $6, pricing = $7,
-                is_active = $8, api_version = $10, weight = $11, pricing_mode = $12
+                is_active = $8, api_version = $10, weight = $11, pricing_mode = $12,
+                mode = $13
          WHERE id = $9",
     )
     .bind(&fields.name)
@@ -356,6 +378,7 @@ pub async fn update(
     .bind(&fields.api_version)
     .bind(fields.weight)
     .bind(&fields.pricing_mode)
+    .bind(&fields.mode)
     .execute(pool)
     .await?;
     require(pool, id).await
@@ -468,7 +491,7 @@ pub async fn probe_route(
     secrets: &SecretBox,
     catalog: &Catalog,
     req: &TestModelRequest,
-) -> AppResult<(crate::gateway::Route, bool)> {
+) -> AppResult<crate::gateway::Route> {
     let provider = providers::find(&req.provider).ok_or_else(|| {
         AppError::Validation(format!("unknown provider '{}'", req.provider))
             .with_field("provider", FieldErrorCode::Invalid)
@@ -483,17 +506,26 @@ pub async fn probe_route(
         .as_deref()
         .map(str::trim)
         .filter(|k| !k.is_empty());
-    let api_key = match (typed, req.model_id) {
+    let stored = match req.model_id {
+        Some(id) => Some(require(pool, id).await?),
+        None => None,
+    };
+    let (stored_key, stored_mode) = stored.map_or((None, None), |m| (m.api_key_encrypted, m.mode));
+    let api_key = match (typed, stored_key) {
         (Some(key), _) => Some(key.to_string()),
-        (None, Some(id)) => match require(pool, id).await?.api_key_encrypted {
-            Some(sealed) => Some(secrets.decrypt(&sealed)?),
-            None => None,
-        },
+        (None, Some(sealed)) => Some(secrets.decrypt(&sealed)?),
         (None, None) => None,
     };
-    let embedding = catalog
-        .find(&req.provider, &upstream_model)
-        .is_some_and(|e| e.mode == "embedding");
+    let mode = match &req.mode {
+        Some(mode) => validate_mode(mode.as_deref())?,
+        None => stored_mode,
+    }
+    .or_else(|| {
+        catalog
+            .find(&req.provider, &upstream_model)
+            .map(|e| e.mode.clone())
+    })
+    .unwrap_or_else(|| "chat".into());
     let route = crate::gateway::Route {
         id: req.model_id.unwrap_or_default(),
         weight: None,
@@ -503,6 +535,7 @@ pub async fn probe_route(
         stream_usage: provider.stream_usage,
         native_responses: provider.native_responses,
         upstream_model,
+        mode,
         api_base,
         api_version,
         api_key,
@@ -511,5 +544,5 @@ pub async fn probe_route(
         supports_native_structured_output: false,
         created_at: Utc::now(),
     };
-    Ok((route, embedding))
+    Ok(route)
 }

@@ -28,7 +28,8 @@ use super::usage::{Bodies, Message, UsageEvent};
 use super::{Caller, Gateway, Route, Usage};
 use crate::error::{AppError, AppResult};
 
-/// The OpenAI-style endpoints the gateway proxies, plus Anthropic's Messages.
+/// The OpenAI-style endpoints the gateway proxies, plus Anthropic's Messages,
+/// System One (the decision API of Jev and Clef) and Cohere's rerank.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Endpoint {
     ChatCompletions,
@@ -40,6 +41,9 @@ pub enum Endpoint {
     AudioTranscriptions,
     AudioTranslations,
     Moderations,
+    Decisions,
+    SystemOne,
+    Rerank,
     Messages,
 }
 
@@ -56,6 +60,9 @@ impl Endpoint {
             Endpoint::AudioTranscriptions => "audio/transcriptions",
             Endpoint::AudioTranslations => "audio/translations",
             Endpoint::Moderations => "moderations",
+            Endpoint::Decisions => "decisions",
+            Endpoint::SystemOne => "systemone",
+            Endpoint::Rerank => "rerank",
             Endpoint::Messages => "messages",
         }
     }
@@ -283,7 +290,10 @@ pub async fn openai_json(
     }
     let reply = parse(&bytes).unwrap_or(Value::Null);
     let usage = match endpoint {
-        Endpoint::Responses => Usage::from_responses(&reply["usage"]).unwrap_or_default(),
+        Endpoint::Responses | Endpoint::Decisions | Endpoint::SystemOne => {
+            Usage::from_responses(&reply["usage"]).unwrap_or_default()
+        }
+        Endpoint::Rerank => Usage::from_rerank(&reply),
         Endpoint::ImageGenerations => {
             Usage::from_responses(&reply["usage"]).unwrap_or_else(|| Usage {
                 images: reply["data"].as_array().map_or(0, |d| d.len() as i64),
@@ -382,20 +392,98 @@ pub struct Probe {
     pub latency_ms: u64,
 }
 
-/// "Test Connect": the smallest request the model answers, one token of chat
-/// (or one embedding), sent with the settings as they are, saved or not.
-pub async fn probe(gateway: &Gateway, route: &Route, embedding: bool) -> Probe {
+/// The smallest request `route` answers, by what kind of model it is.
+fn probe_request(gateway: &Gateway, route: &Route, mode: &str) -> reqwest::RequestBuilder {
+    let model = &route.upstream_model;
     let ping = json!([{"role": "user", "content": "ping"}]);
-    let request = match (route.wire, embedding) {
-        (Wire::Anthropic, _) => {
-            anthropic_request(gateway, route, "messages", &AnthropicHeaders::default())
-                .json(&json!({"model": route.upstream_model, "max_tokens": 1, "messages": ping}))
+    if route.wire == Wire::Anthropic {
+        return anthropic_request(gateway, route, "messages", &AnthropicHeaders::default())
+            .json(&json!({"model": model, "max_tokens": 1, "messages": ping}));
+    }
+    let question = "Is this a ping?";
+    let (endpoint, body) = match mode {
+        "embedding" => (
+            Endpoint::Embeddings,
+            json!({"model": model, "input": "ping"}),
+        ),
+        "decisions" => (
+            Endpoint::Decisions,
+            json!({"model": model, "input": "ping", "questions": [
+                {"type": "predicate", "name": "ping", "instructions": question}]}),
+        ),
+        "systemone" => (
+            Endpoint::SystemOne,
+            json!({"model": model, "state": "ping", "questions": {
+                "ping": {"type": "noul", "instructions": question}}}),
+        ),
+        "rerank" => (
+            Endpoint::Rerank,
+            json!({"model": model, "query": "ping", "documents": ["pong"]}),
+        ),
+        "moderation" => (
+            Endpoint::Moderations,
+            json!({"model": model, "input": "ping"}),
+        ),
+        "image_generation" => (
+            Endpoint::ImageGenerations,
+            json!({"model": model, "prompt": "a dot", "n": 1}),
+        ),
+        "audio_speech" => (
+            Endpoint::AudioSpeech,
+            json!({"model": model, "input": "ping", "voice": "alloy"}),
+        ),
+        "audio_transcription" => {
+            let file = reqwest::multipart::Part::bytes(silence()).file_name("ping.wav");
+            let form = reqwest::multipart::Form::new()
+                .text("model", model.clone())
+                .part("file", file);
+            return openai_request(gateway, route, Endpoint::AudioTranscriptions.path())
+                .multipart(form);
         }
-        (_, true) => openai_request(gateway, route, "embeddings")
-            .json(&json!({"model": route.upstream_model, "input": "ping"})),
-        (_, false) => openai_request(gateway, route, "chat/completions")
-            .json(&json!({"model": route.upstream_model, "max_tokens": 1, "messages": ping})),
+        _ => (
+            Endpoint::ChatCompletions,
+            json!({"model": model, "max_tokens": 1, "messages": ping}),
+        ),
     };
+    openai_request(gateway, route, endpoint.path()).json(&body)
+}
+
+/// Half a second of silence: a mono, 16-bit, 16 kHz WAV.
+fn silence() -> Vec<u8> {
+    const RATE: u32 = 16_000;
+    const DATA: u32 = RATE; // Two bytes a sample, half a second.
+    let mut wav = Vec::with_capacity(44 + DATA as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + DATA).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&RATE.to_le_bytes());
+    wav.extend_from_slice(&(RATE * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&DATA.to_le_bytes());
+    wav.resize(44 + DATA as usize, 0);
+    wav
+}
+
+/// "Test Connect": the smallest request the model answers (one token of
+/// chat, one embedding, one decision…), sent with the settings as they are,
+/// saved or not. A decision model without `/decisions` is asked in System One.
+pub async fn probe(gateway: &Gateway, route: &Route) -> Probe {
+    let first = probe_once(probe_request(gateway, route, &route.mode)).await;
+    if route.mode == "decisions" && matches!(first.status, Some(404 | 405)) {
+        let second = probe_once(probe_request(gateway, route, "systemone")).await;
+        if second.ok {
+            return second;
+        }
+    }
+    first
+}
+
+async fn probe_once(request: reqwest::RequestBuilder) -> Probe {
     let started = Instant::now();
     let result = request.send().await;
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);

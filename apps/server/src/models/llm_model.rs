@@ -29,6 +29,8 @@ pub struct LlmModel {
     pub weight: Option<i64>,
     /// `catalog`, `custom` or `free`; see [`PricingSource`].
     pub pricing_mode: String,
+    /// One of [`MODEL_MODES`]; `None` follows the price list.
+    pub mode: Option<String>,
 }
 
 impl LlmModel {
@@ -47,6 +49,20 @@ impl LlmModel {
             .and_then(|json| serde_json::from_str(json).ok())
     }
 }
+
+/// What a model does, in the price list's words. It decides how "Test
+/// Connect" asks and whether the Playground offers it, never where a request
+/// may go.
+pub const MODEL_MODES: [&str; 8] = [
+    "chat",
+    "embedding",
+    "decisions",
+    "rerank",
+    "moderation",
+    "image_generation",
+    "audio_speech",
+    "audio_transcription",
+];
 
 /// How a model is meant to be priced, chosen by an admin.
 pub const PRICING_MODES: [&str; 3] = ["catalog", "custom", "free"];
@@ -198,6 +214,8 @@ pub struct ModelResponse {
     pub pricing: Option<PricingUsd>,
     pub pricing_source: PricingSource,
     pub pricing_mode: String,
+    /// What it does when an admin said so; `null` follows the price list.
+    pub mode: Option<String>,
     pub is_active: bool,
     pub created_at: DateTime<Utc>,
     pub weight: Option<i64>,
@@ -219,6 +237,8 @@ pub struct CreateModelRequest {
     /// `catalog`, `custom` or `free`. Defaults to `custom` when rates are
     /// given, `catalog` otherwise.
     pub pricing_mode: Option<String>,
+    /// One of [`MODEL_MODES`]; the price list says when absent.
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -243,6 +263,9 @@ pub struct UpdateModelRequest {
     /// Without it, new rates switch to `custom` and `pricing: null` to
     /// `catalog`.
     pub pricing_mode: Option<String>,
+    /// `null` goes back to what the price list says.
+    #[serde(default, deserialize_with = "patch")]
+    pub mode: Option<Option<String>>,
 }
 
 #[cfg(test)]
@@ -292,6 +315,9 @@ pub struct TestModelRequest {
     pub api_base: Option<String>,
     pub api_version: Option<String>,
     pub api_key: Option<String>,
+    /// Absent, the stored model's; `null`, the price list's.
+    #[serde(default, deserialize_with = "patch")]
+    pub mode: Option<Option<String>>,
 }
 
 #[derive(Debug, Deserialize)]

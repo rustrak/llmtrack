@@ -444,6 +444,101 @@ async fn test_connect_reuses_the_stored_key_of_a_model_being_edited() {
 }
 
 #[actix_web::test]
+async fn a_model_says_what_kind_it_is_or_the_price_list_does() {
+    let mut app = test_app().await;
+    app.admin().await;
+    let new = |mode: Value| json!({"name": "decide", "provider": "openai", "upstream_model": "qwen-decide", "mode": mode});
+    let (status, model) = app
+        .call("POST", "/api/models", Some(new(json!("decisions"))))
+        .await;
+    assert_eq!(status, 201, "{model}");
+    assert_eq!(model["mode"], "decisions");
+    let uri = format!("/api/models/{}", model["id"]);
+
+    let (_, renamed) = app
+        .call("PATCH", &uri, Some(json!({"name": "decider"})))
+        .await;
+    assert_eq!(renamed["mode"], "decisions", "kept unless it is sent");
+    let (_, list) = app.call("GET", "/api/models", None).await;
+    assert_eq!(list["data"][0]["mode"], "decisions");
+    let (_, automatic) = app.call("PATCH", &uri, Some(json!({"mode": null}))).await;
+    assert_eq!(automatic["mode"], Value::Null);
+
+    for (method, uri, body) in [
+        ("POST", "/api/models", new(json!("oracle"))),
+        ("PATCH", uri.as_str(), json!({"mode": "oracle"})),
+    ] {
+        let (status, body) = app.call(method, uri, Some(body)).await;
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["error"]["fields"][0]["field"], "mode");
+    }
+}
+
+#[actix_web::test]
+async fn test_connect_asks_each_kind_of_model_what_it_answers() {
+    let upstream = crate::common::upstream::Upstream::start().await;
+    let mut app = test_app().await;
+    app.admin().await;
+    for (mode, model, path) in [
+        (json!("chat"), "m", "/v1/chat/completions"),
+        (Value::Null, "m", "/v1/chat/completions"),
+        (Value::Null, "text-embedding-3-small", "/v1/embeddings"),
+        (json!("embedding"), "m", "/v1/embeddings"),
+        (json!("decisions"), "m", "/v1/decisions"),
+        (json!("decisions"), "jev", "/v1/systemone"),
+        (json!("rerank"), "m", "/v1/rerank"),
+        (json!("moderation"), "m", "/v1/moderations"),
+        (json!("image_generation"), "m", "/v1/images/generations"),
+        (json!("audio_speech"), "m", "/v1/audio/speech"),
+        (
+            json!("audio_transcription"),
+            "m",
+            "/v1/audio/transcriptions",
+        ),
+    ] {
+        let (_, probe) = app
+            .call(
+                "POST",
+                "/api/models/test",
+                Some(json!({"provider": "openai", "upstream_model": model,
+                            "api_base": upstream.base, "mode": mode})),
+            )
+            .await;
+        assert_eq!(probe["ok"], true, "{mode} {model}: {probe}");
+        assert_eq!(upstream.last().path, path, "{mode} {model}");
+    }
+}
+
+#[actix_web::test]
+async fn test_connect_remembers_the_kind_of_a_saved_model() {
+    let upstream = crate::common::upstream::Upstream::start().await;
+    let mut app = test_app().await;
+    app.admin().await;
+    let settings = json!({"provider": "openai_compatible", "upstream_model": "m",
+                          "api_base": upstream.base});
+    let with = |field: &str, value: Value| {
+        let mut body = settings.clone();
+        body[field] = value;
+        body
+    };
+    let mut model = with("mode", json!("decisions"));
+    model["name"] = json!("decide");
+    let (_, model) = app.call("POST", "/api/models", Some(model)).await;
+
+    let mut test = with("model_id", model["id"].clone());
+    app.call("POST", "/api/models/test", Some(test.clone()))
+        .await;
+    assert_eq!(upstream.last().path, "/v1/decisions");
+    test["mode"] = Value::Null;
+    app.call("POST", "/api/models/test", Some(test)).await;
+    assert_eq!(
+        upstream.last().path,
+        "/v1/chat/completions",
+        "the form went back to automatic"
+    );
+}
+
+#[actix_web::test]
 async fn members_cannot_test_connections() {
     let mut app = test_app().await;
     app.login_as("bob@example.com", "member").await;

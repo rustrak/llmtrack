@@ -49,6 +49,9 @@ impl Upstream {
                 .route("/v1/images/generations", web::post().to(openai_images))
                 .route("/v1/audio/speech", web::post().to(openai_speech))
                 .route("/v1/moderations", web::post().to(openai_moderations))
+                .route("/v1/decisions", web::post().to(openai_decisions))
+                .route("/v1/systemone", web::post().to(systemone))
+                .route("/v1/rerank", web::post().to(rerank))
                 .route(
                     "/v1/audio/transcriptions",
                     web::post().to(openai_transcriptions),
@@ -302,6 +305,44 @@ async fn openai_speech(req: HttpRequest, body: web::Json<Value>) -> HttpResponse
 async fn openai_moderations(req: HttpRequest, body: web::Json<Value>) -> HttpResponse {
     capture(&req, &body);
     HttpResponse::Ok().json(json!({"id": "modr-1", "results": [{"flagged": false}]}))
+}
+
+/// OpenAI's Decisions API. `jev` only speaks System One.
+async fn openai_decisions(req: HttpRequest, body: web::Json<Value>) -> HttpResponse {
+    capture(&req, &body);
+    let model = body["model"].as_str().unwrap_or_default();
+    if let Some(failure) = scripted_failure(model) {
+        return failure;
+    }
+    if model == "jev" {
+        return HttpResponse::NotFound().json(json!({"error": {"message": "no such route"}}));
+    }
+    HttpResponse::Ok().json(json!({
+        "model": model,
+        "answers": [{"type": "predicate", "name": "page", "probability": 0.992}],
+        "usage": {"input_tokens": 1136,
+                  "input_tokens_details": {"cached_tokens": 544, "cache_write_tokens": 272},
+                  "output_tokens": 0, "output_tokens_details": {"reasoning_tokens": 0},
+                  "total_tokens": 1136}
+    }))
+}
+
+async fn systemone(req: HttpRequest, body: web::Json<Value>) -> HttpResponse {
+    capture(&req, &body);
+    HttpResponse::Ok().json(json!({
+        "model": body["model"],
+        "answers": {"page": {"type": "noul", "noul": 0.992}},
+        "usage": {"input_tokens": 1136, "output_tokens": 0}
+    }))
+}
+
+async fn rerank(req: HttpRequest, body: web::Json<Value>) -> HttpResponse {
+    capture(&req, &body);
+    HttpResponse::Ok().json(json!({
+        "id": "rerank-1",
+        "results": [{"index": 1, "relevance_score": 0.9}, {"index": 0, "relevance_score": 0.1}],
+        "meta": {"billed_units": {"total_tokens": 43}, "tokens": {"input_tokens": 43}}
+    }))
 }
 
 /// Multipart: the raw body is kept as a string so tests can look inside.

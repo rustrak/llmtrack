@@ -87,7 +87,6 @@ async fn test_connection(
     req: web::Json<TestModelRequest>,
 ) -> AppResult<HttpResponse> {
     let catalog = state.gateway.catalog();
-    let (route, embedding) =
-        models::probe_route(&state.pool, &state.secrets, &catalog, &req).await?;
-    Ok(HttpResponse::Ok().json(forward::probe(&state.gateway, &route, embedding).await))
+    let route = models::probe_route(&state.pool, &state.secrets, &catalog, &req).await?;
+    Ok(HttpResponse::Ok().json(forward::probe(&state.gateway, &route).await))
 }
